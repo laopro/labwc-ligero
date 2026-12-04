@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Shut down, restart or log out
+Keywords=power;suspend;lock;
+Icon=system-shutdown
+Exec=@CFG@/panel power
+OnlyShowIn=labwc;wlroots;

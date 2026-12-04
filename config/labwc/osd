@@ -1,0 +1,18 @@
+#!/bin/sh
+# Indicador en pantalla para volumen y brillo (usa mako, no queda nada en memoria)
+# uso: osd vol up|down|mute | osd mic | osd bright up|down
+case "$1 $2" in
+  "vol up") wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+  "vol down") wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+  "vol mute") wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+  "mic "*) wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
+  "bright up") brightnessctl -q set 5%+ ;;
+  "bright down") brightnessctl -q -n1 set 5%- ;;
+esac
+case $1 in
+  vol) o=$(wpctl get-volume @DEFAULT_AUDIO_SINK@); v=$(echo "$o" | awk '{printf "%d", $2*100}')
+       case $o in *MUTED*) t="Muted" i=audio-volume-muted ;; *) t="Volume $v%" i=audio-volume-high ;; esac ;;
+  mic) case $(wpctl get-volume @DEFAULT_AUDIO_SOURCE@) in *MUTED*) t="Microphone off" i=microphone-sensitivity-muted ;; *) t="Microphone on" i=audio-input-microphone ;; esac; v= ;;
+  bright) v=$(brightnessctl -m | cut -d, -f4 | tr -d %); t="Brightness $v%" i=display-brightness ;;
+esac
+exec notify-send -a osd -i "$i" -t 1500 -h string:x-canonical-private-synchronous:osd ${v:+-h int:value:$v} "$t"

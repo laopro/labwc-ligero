@@ -1,0 +1,36 @@
+#!/bin/sh
+# labwc-ligero: actualizar y ver la version del escritorio
+#   labwc-ligero update      baja la ultima version de GitHub y la instala (tus ajustes se quedan)
+#   labwc-ligero version     version instalada
+#   labwc-ligero check       dice si hay una version nueva sin instalar nada
+set -eu
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+R=$DATA/labwc-ligero/repo
+ver() { cat "$CFG/labwc/VERSION" 2>/dev/null || echo "desconocida"; }
+need_repo() {
+  [ -d "$R/.git" ] && return
+  echo "No hay copia de GitHub. Instala una vez con:"
+  echo "  git clone https://github.com/laopro/labwc-ligero && sh labwc-ligero/install.sh"
+  exit 1
+}
+case ${1:-help} in
+  update|actualizar)
+    need_repo
+    command -v git >/dev/null || { echo "Falta git"; exit 1; }
+    echo "Version instalada: $(ver)"
+    git -C "$R" fetch --depth 1 -q origin
+    if [ "$(git -C "$R" rev-parse HEAD)" = "$(git -C "$R" rev-parse FETCH_HEAD)" ] && [ "${2:-}" != --force ]; then
+      echo "Ya tienes la ultima version."; exit 0
+    fi
+    echo "Cambios nuevos:"; git -C "$R" log --format='  - %s' HEAD..FETCH_HEAD 2>/dev/null | head -20 || true
+    git -C "$R" reset -q --hard FETCH_HEAD
+    exec sh "$R/install.sh" --update ;;
+  check)
+    need_repo
+    git -C "$R" fetch --depth 1 -q origin
+    if [ "$(git -C "$R" rev-parse HEAD)" = "$(git -C "$R" rev-parse FETCH_HEAD)" ]; then echo "Al dia ($(ver))"
+    else echo "Hay version nueva. Instala con: labwc-ligero update"; fi ;;
+  version|-v|--version) ver ;;
+  *) sed -n 2,5p "$0" | sed 's/^# \{0,1\}//' ;;
+esac

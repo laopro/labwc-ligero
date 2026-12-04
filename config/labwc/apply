@@ -1,0 +1,64 @@
+#!/bin/sh
+# Aplica settings.ini a labwc (teclado, touchpad, cursor), fuzzel y GTK. Lo llama labwc-settings.
+# La barra (labwc-shell) lee settings.ini por su cuenta en cuanto cambia.
+d=${0%/*} ini=${0%/*}/settings.ini
+get() { awk -v s="[$1]" -v k="$2" '$0==s{f=1;next} /^\[/{f=0} f{i=index($0,"="); if(i && substr($0,1,i-1)==k){print substr($0,i+1); exit}}' "$ini" 2>/dev/null; }
+val() { v=$(get "$1" "$2"); [ -n "$v" ] && echo "$v" || echo "$3"; }
+yn() { [ "$1" = true ] && echo yes || echo no; }
+env=$d/environment
+cur() { sed -n "s/^$1=//p" "$env" | head -n 1; }   # lo que no se ha tocado en Settings se queda como esta
+
+accent=$(val appearance accent '#0078d4'); accent=${accent#\#}
+icons=$(val appearance icon_theme Papirus-Dark)
+cursor=$(val appearance cursor_theme "$(cur XCURSOR_THEME)")
+csize=$(val appearance cursor_size "$(cur XCURSOR_SIZE)"); csize=${csize:-24}
+pos=$(val bar position bottom)
+layouts=$(val keyboard layouts "$(cur XKB_DEFAULT_LAYOUT)"); layouts=${layouts:-us}
+variants=$(val keyboard variants "$(cur XKB_DEFAULT_VARIANT)")
+o=$(cur XKB_DEFAULT_OPTIONS); o=${o%%,*}
+switch=$(val keyboard switch "${o:-grp:win_space_toggle}")
+tap=$(val touchpad tap true); nat=$(val touchpad natural_scroll true); speed=$(val touchpad speed 0)
+dwt=$(val touchpad disable_while_typing false)
+[ "$(val mouse acceleration false)" = true ] && accel=adaptive || accel=flat   # sin aceleracion: mejor para jugar
+
+# ---- environment (teclado y cursor) ----
+setenv() { if grep -q "^$1=" "$env"; then sed -i "s|^$1=.*|$1=$2|" "$env"; else echo "$1=$2" >> "$env"; fi; }
+setenv XKB_DEFAULT_LAYOUT "$layouts"
+setenv XKB_DEFAULT_VARIANT "$variants"
+case $layouts in *,*) setenv XKB_DEFAULT_OPTIONS "$switch,grp_led:scroll" ;; *) setenv XKB_DEFAULT_OPTIONS "" ;; esac
+[ -n "$cursor" ] && setenv XCURSOR_THEME "$cursor"
+setenv XCURSOR_SIZE "$csize"
+
+# ---- rc.xml: touchpad y raton ----
+sed -i '/<libinput>/,/<\/libinput>/c\
+  <libinput>\
+    <device category="touchpad"><tap>'"$(yn "$tap")"'</tap><naturalScroll>'"$(yn "$nat")"'</naturalScroll><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
+    <device category="non-touch"><accelProfile>'"$accel"'</accelProfile><pointerSpeed>'"$speed"'</pointerSpeed></device>\
+    <device category="default"><pointerSpeed>'"$speed"'</pointerSpeed></device>\
+  </libinput>' "$d/rc.xml"
+
+# ---- fuzzel (Inicio, Win+V, apagar) ----
+f=$d/fuzzel.ini
+[ "$pos" = top ] && a=top-left || a=bottom-left
+sed -i -e "s|^anchor=.*|anchor=$a|" -e "s|^icon-theme=.*|icon-theme=$icons|" -e "s|^selection=.*|selection=${accent}ff|" "$f"
+
+# ---- GTK: solo si no hay KDE (KDE comparte estos archivos y se deja como esta) ----
+if ! command -v plasmashell >/dev/null; then
+  for v in 3.0 4.0; do
+    g=${XDG_CONFIG_HOME:-$HOME/.config}/gtk-$v/settings.ini
+    mkdir -p "${g%/*}"; [ -f "$g" ] || echo '[Settings]' > "$g"
+    setgtk() { if grep -q "^$1=" "$g"; then sed -i "s|^$1=.*|$1=$2|" "$g"; else sed -i "/^\[Settings\]/a $1=$2" "$g"; fi; }
+    setgtk gtk-icon-theme-name "$icons"
+    [ -n "$cursor" ] && setgtk gtk-cursor-theme-name "$cursor"
+    setgtk gtk-cursor-theme-size "$csize"
+  done
+  if command -v gsettings >/dev/null; then
+    gsettings set org.gnome.desktop.interface icon-theme "$icons" 2>/dev/null
+    [ -n "$cursor" ] && gsettings set org.gnome.desktop.interface cursor-theme "$cursor" 2>/dev/null
+    gsettings set org.gnome.desktop.interface cursor-size "$csize" 2>/dev/null
+  fi
+fi
+
+# ---- recargar labwc (teclado, touchpad, cursor) ----
+[ -n "${LABWC_PID:-}" ] && labwc --reconfigure 2>/dev/null
+exit 0

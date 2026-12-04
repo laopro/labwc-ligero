@@ -1,0 +1,34 @@
+#!/bin/sh
+# uso: panel menu|start|power|shutdown (fuzzel)  |  wifi|bt|bat|vol|notif (labwc-popup, en C)  |  close
+# Solo hay un menu a la vez y nada queda en memoria al cerrarlo.
+f="${XDG_RUNTIME_DIR:-/tmp}/labwc-menu" new=$1 dir=${0%/*}
+if pkill -x 'fuzzel|labwc-popup'; then
+  read -r old 2>/dev/null < "$f"
+  # la tecla Win ("menu") y repetir el mismo boton solo cierran
+  [ "$new" = menu ] || [ "$new" = "$old" ] && exit 0
+fi
+[ "$new" = close ] && exit 0
+[ "$new" = menu ] && new=start
+echo "$new" > "$f"
+# la bandera sube la barra por encima de las ventanas en pantalla completa mientras dura el menu
+up="${XDG_RUNTIME_DIR:-/tmp}/labwc-bar-up"
+pa=bottom-right; grep -qs "^position=top" "$dir/settings.ini" && pa=top-right
+echo $$ > "$up"
+case $new in
+  start) fuzzel --config "$dir/fuzzel.ini" ;;
+  wifi|bt|bat|vol|notif) "$dir/bin/labwc-popup" "$new" ;;
+  power|shutdown)
+    # Alt+F4 en el escritorio: en el centro y con "Shut down" ya elegido, como Windows
+    m=Power sel=Lock; [ "$new" = shutdown ] && pa=center m="What do you want to do?" sel="Shut down"
+    n=$(printf 'Lock\0icon\037system-lock-screen\nSuspend\0icon\037system-suspend\nLog out\0icon\037system-log-out\nRestart\0icon\037system-reboot\nShut down\0icon\037system-shutdown\n' |
+      fuzzel --config "$dir/fuzzel.ini" --dmenu --index --anchor=$pa --width=30 --hide-prompt --mesg="$m" --select="$sel" --lines=5)
+    case $n in
+      0) swaylock -f -c 1f2228 ;;
+      1) systemctl suspend ;;
+      2) labwc --exit ;;
+      3) systemctl reboot ;;
+      4) systemctl poweroff ;;
+    esac ;;
+esac
+read -r owner 2>/dev/null < "$up"
+[ "$owner" = $$ ] && rm -f "$up"

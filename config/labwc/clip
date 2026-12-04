@@ -1,0 +1,74 @@
+#!/bin/sh
+# Historial del portapapeles al estilo Win+V (cliphist + fuzzel). Nada queda en memoria.
+# Enter: pegar · Supr: borrar · Ctrl+P: anclar/desanclar · Ctrl+Shift+Supr: borrar todo
+dir=${0%/*}
+data=${XDG_DATA_HOME:-$HOME/.local/share}/labwc-clip
+pins=$data/pins thumbs=${XDG_CACHE_HOME:-$HOME/.cache}/labwc-clip
+mkdir -p "$pins" "$thumbs"
+command -v cliphist >/dev/null || { notify-send "Clipboard history" "Install cliphist"; exit 1; }
+"$dir/panel" close
+sel=0
+while :; do
+  list=$(cliphist list)
+  # fila -> accion: "p <archivo>" anclado, "h <linea de cliphist>" historial
+  map=$(mktemp); menu=$(mktemp)
+  for f in $(ls -t "$pins" 2>/dev/null); do
+    p=$pins/$f
+    case $f in
+      *.png) printf 'Pinned · image\0icon\037%s\n' "$p" >> "$menu" ;;
+      *) printf 'Pinned · %s\0icon\037pin\n' "$(head -c 200 "$p" | tr '\n\t' '  ')" >> "$menu" ;;
+    esac
+    echo "p $p" >> "$map"
+  done
+  printf '%s\n' "$list" | while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    id=${l%%	*} text=${l#*	}
+    case $text in
+      '[[ binary data '*)
+        t=$thumbs/$id.png
+        [ -s "$t" ] || { cliphist decode "$id" > "$t.src" && "$dir/bin/labwc-popup" thumb "$t.src" "$t"; rm -f "$t.src"; }
+        size=$(printf '%s' "$text" | grep -o '[0-9]*x[0-9]*' | tail -1)
+        printf 'Image %s\0icon\037%s\n' "$size" "$t" >> "$menu" ;;
+      *) printf '%s\0icon\037edit-paste\n' "$text" >> "$menu" ;;
+    esac
+    printf 'h %s\n' "$l" >> "$map"
+  done
+  if [ ! -s "$map" ]; then
+    printf 'Clipboard history is empty\0icon\037edit-paste\n' | fuzzel --config "$dir/fuzzel.ini" --dmenu --hide-prompt \
+      --mesg="Clipboard · copy something to see it here" --lines=1 --width=48 >/dev/null
+    rm -f "$map" "$menu"; exit 0
+  fi
+  n=$(fuzzel --config "$dir/fuzzel.ini" --dmenu --index --placeholder="Search clipboard" --width=56 --lines=12 \
+      --select-index="$sel" --mesg="Enter paste · Del delete · Ctrl+P pin · Ctrl+Shift+Del clear all" < "$menu")
+  rc=$?
+  rm -f "$menu"
+  [ -n "$n" ] && [ "$n" -ge 0 ] 2>/dev/null || { rm -f "$map"; exit 0; }
+  row=$(sed -n "$((n + 1))p" "$map"); rm -f "$map"
+  kind=${row%% *} item=${row#* }
+  sel=$n
+  case $rc in
+    0)  # pegar como en Windows: copiar y enviar el atajo de pegar a la ventana activa
+      if [ "$kind" = p ]; then
+        case $item in *.png) wl-copy -t image/png < "$item" ;; *) wl-copy < "$item" ;; esac
+      else printf '%s' "$item" | cliphist decode | wl-copy; fi
+      if command -v wtype >/dev/null; then
+        sleep 0.15
+        app=$(cat "${XDG_RUNTIME_DIR:-/tmp}/labwc-active" 2>/dev/null)
+        case $app in
+          foot|footclient|*onsole|*erminal*|kitty|Alacritty|*term) wtype -M ctrl -M shift -k v -m shift -m ctrl ;;
+          *) wtype -M ctrl -k v -m ctrl ;;
+        esac
+      fi
+      exit 0 ;;
+    10) # borrar
+      if [ "$kind" = p ]; then rm -f "$item"; else rm -f "$thumbs/${item%%	*}.png"; printf '%s' "$item" | cliphist delete; fi ;;
+    11) # anclar / desanclar
+      if [ "$kind" = p ]; then rm -f "$item"; sel=0
+      else
+        f=$pins/$(date +%s%N)
+        case ${item#*	} in '[[ binary data '*) printf '%s' "$item" | cliphist decode > "$f.png" ;; *) printf '%s' "$item" | cliphist decode > "$f.txt" ;; esac
+      fi ;;
+    12) cliphist wipe; rm -f "$thumbs"/*.png; sel=0 ;; # borrar todo (lo anclado se queda)
+    *) exit 0 ;;
+  esac
+done

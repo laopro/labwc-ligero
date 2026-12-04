@@ -1,0 +1,538 @@
+/* labwc-settings: ajustes graficos del escritorio. Solo existe mientras esta abierto.
+ * Guarda en ~/.config/labwc/settings.ini; la barra lo relee sola y "apply" ajusta labwc, fuzzel y GTK. */
+#include <gtk/gtk.h>
+#include <gio/gdesktopappinfo.h>
+#include <glib/gstdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+static GKeyFile *kf;
+static char *ini_path, *cfg;
+static guint save_id;
+static gboolean need_apply;
+
+/* ---------- guardar ---------- */
+static gboolean do_save(gpointer u) {
+  save_id = 0;
+  g_key_file_save_to_file(kf, ini_path, NULL);
+  if (need_apply) {
+    char *a = g_build_filename(cfg, "apply", NULL);
+    char *v[] = {a, NULL};
+    g_spawn_async(NULL, v, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+    g_free(a);
+    need_apply = FALSE;
+  }
+  return G_SOURCE_REMOVE;
+}
+static void changed(gboolean apply) {
+  need_apply |= apply;
+  if (save_id) g_source_remove(save_id);
+  save_id = g_timeout_add(350, do_save, NULL);
+}
+static char *sget(const char *g, const char *k, const char *def) {
+  char *v = g_key_file_get_string(kf, g, k, NULL);
+  if (v && *v) return v;
+  g_free(v);
+  return g_strdup(def);
+}
+static gboolean bget(const char *g, const char *k, gboolean def) {
+  char *v = g_key_file_get_string(kf, g, k, NULL);
+  gboolean r = v && *v ? !strcmp(v, "true") : def;
+  g_free(v);
+  return r;
+}
+static int iget(const char *g, const char *k, int def) {
+  char *v = g_key_file_get_string(kf, g, k, NULL);
+  int r = v && *v ? atoi(v) : def;
+  g_free(v);
+  return r;
+}
+
+/* cada control sabe su grupo, clave y si hace falta "apply" */
+typedef struct { const char *group, *key; gboolean apply; } Key;
+static Key *key(const char *g, const char *k, gboolean apply) {
+  Key *x = g_new(Key, 1);
+  x->group = g; x->key = k; x->apply = apply;
+  return x;
+}
+static void on_switch(GObject *o, GParamSpec *p, Key *k) {
+  g_key_file_set_string(kf, k->group, k->key, gtk_switch_get_active(GTK_SWITCH(o)) ? "true" : "false");
+  changed(k->apply);
+}
+static void on_spin(GtkSpinButton *s, Key *k) {
+  g_key_file_set_integer(kf, k->group, k->key, gtk_spin_button_get_value_as_int(s));
+  changed(k->apply);
+}
+static void on_combo(GtkComboBox *c, Key *k) {
+  const char *id = gtk_combo_box_get_active_id(c);
+  if (id) { g_key_file_set_string(kf, k->group, k->key, id); changed(k->apply); }
+}
+static void on_entry(GtkEntry *e, Key *k) {
+  g_key_file_set_string(kf, k->group, k->key, gtk_entry_get_text(e));
+  changed(k->apply);
+}
+static void on_scale(GtkRange *r, Key *k) {
+  char b[16];
+  g_ascii_formatd(b, sizeof b, "%.2f", gtk_range_get_value(r));
+  g_key_file_set_string(kf, k->group, k->key, b);
+  changed(k->apply);
+}
+static void on_color(GtkColorButton *b, Key *k) {
+  GdkRGBA c;
+  gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(b), &c);
+  char *s = g_strdup_printf("#%02x%02x%02x", (int)(c.red * 255 + .5), (int)(c.green * 255 + .5), (int)(c.blue * 255 + .5));
+  g_key_file_set_string(kf, k->group, k->key, s);
+  g_free(s);
+  changed(k->apply);
+}
+
+/* ---------- construccion ---------- */
+static GtkWidget *page(GtkStack *stack, const char *name, const char *title) {
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_margin_start(box, 24); gtk_widget_set_margin_end(box, 24);
+  gtk_widget_set_margin_top(box, 18); gtk_widget_set_margin_bottom(box, 18);
+  GtkWidget *h = gtk_label_new(title);
+  gtk_style_context_add_class(gtk_widget_get_style_context(h), "title");
+  gtk_label_set_xalign(GTK_LABEL(h), 0);
+  gtk_box_pack_start(GTK_BOX(box), h, FALSE, FALSE, 4);
+  GtkWidget *sc = gtk_scrolled_window_new(NULL, NULL);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_container_add(GTK_CONTAINER(sc), box);
+  gtk_stack_add_titled(stack, sc, name, name);
+  return box;
+}
+static void section(GtkWidget *box, const char *t) {
+  GtkWidget *l = gtk_label_new(t);
+  gtk_style_context_add_class(gtk_widget_get_style_context(l), "section");
+  gtk_label_set_xalign(GTK_LABEL(l), 0);
+  gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+}
+static GtkWidget *row(GtkWidget *box, const char *title, const char *sub, GtkWidget *w) {
+  GtkWidget *r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *t = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+  gtk_style_context_add_class(gtk_widget_get_style_context(r), "row");
+  GtkWidget *l = gtk_label_new(title);
+  gtk_label_set_xalign(GTK_LABEL(l), 0);
+  gtk_box_pack_start(GTK_BOX(t), l, FALSE, FALSE, 0);
+  if (sub) {
+    GtkWidget *s = gtk_label_new(sub);
+    gtk_label_set_xalign(GTK_LABEL(s), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(s), TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(s), "dim");
+    gtk_box_pack_start(GTK_BOX(t), s, FALSE, FALSE, 0);
+  }
+  gtk_box_pack_start(GTK_BOX(r), t, TRUE, TRUE, 0);
+  gtk_widget_set_valign(w, GTK_ALIGN_CENTER);
+  gtk_box_pack_end(GTK_BOX(r), w, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(box), r, FALSE, FALSE, 0);
+  return r;
+}
+static GtkWidget *sw(GtkWidget *box, const char *title, const char *sub, const char *g, const char *k, gboolean def, gboolean apply) {
+  GtkWidget *s = gtk_switch_new();
+  gtk_switch_set_active(GTK_SWITCH(s), bget(g, k, def));
+  g_signal_connect(s, "notify::active", G_CALLBACK(on_switch), key(g, k, apply));
+  row(box, title, sub, s);
+  return s;
+}
+static GtkWidget *spin(GtkWidget *box, const char *title, const char *sub, const char *g, const char *k, int def, int lo, int hi, gboolean apply) {
+  GtkWidget *s = gtk_spin_button_new_with_range(lo, hi, 1);
+  gtk_spin_button_set_value(GTK_SPIN_BUTTON(s), iget(g, k, def));
+  g_signal_connect(s, "value-changed", G_CALLBACK(on_spin), key(g, k, apply));
+  row(box, title, sub, s);
+  return s;
+}
+/* opciones: "id", "texto", ..., NULL */
+static GtkWidget *combo(GtkWidget *box, const char *title, const char *sub, const char *g, const char *k, const char *def, gboolean apply, ...) {
+  GtkWidget *c = gtk_combo_box_text_new();
+  va_list ap;
+  va_start(ap, apply);
+  const char *id;
+  while ((id = va_arg(ap, const char *))) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c), id, va_arg(ap, const char *));
+  va_end(ap);
+  char *cur = sget(g, k, def);
+  if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(c), cur)) { /* valor propio: mostrarlo igual */
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c), cur, cur);
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(c), cur);
+  }
+  g_free(cur);
+  g_signal_connect(c, "changed", G_CALLBACK(on_combo), key(g, k, apply));
+  row(box, title, sub, c);
+  return c;
+}
+static GtkWidget *entry(GtkWidget *box, const char *title, const char *sub, const char *g, const char *k, const char *def, gboolean apply) {
+  GtkWidget *e = gtk_entry_new();
+  char *v = sget(g, k, def);
+  gtk_entry_set_text(GTK_ENTRY(e), v);
+  g_free(v);
+  gtk_entry_set_width_chars(GTK_ENTRY(e), 16);
+  g_signal_connect(e, "changed", G_CALLBACK(on_entry), key(g, k, apply));
+  row(box, title, sub, e);
+  return e;
+}
+
+/* temas de iconos y de cursor instalados */
+static GtkWidget *theme_combo(GtkWidget *box, const char *title, const char *g, const char *k, const char *def, gboolean cursors) {
+  GtkWidget *c = gtk_combo_box_text_new();
+  GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  char *dirs[] = {g_build_filename(g_get_home_dir(), ".icons", NULL), g_build_filename(g_get_user_data_dir(), "icons", NULL),
+                  g_strdup("/usr/local/share/icons"), g_strdup("/usr/share/icons"), NULL};
+  GList *names = NULL;
+  for (int i = 0; dirs[i]; i++) {
+    GDir *d = g_dir_open(dirs[i], 0, NULL);
+    const char *n;
+    while (d && (n = g_dir_read_name(d))) {
+      char *cur = g_build_filename(dirs[i], n, "cursors", NULL), *idx = g_build_filename(dirs[i], n, "index.theme", NULL);
+      gboolean has_cur = g_file_test(cur, G_FILE_TEST_IS_DIR), ok = cursors ? has_cur : FALSE;
+      if (!cursors && g_file_test(idx, G_FILE_TEST_EXISTS)) { /* tema de iconos: index.theme con carpetas de iconos */
+        char *s = NULL;
+        g_file_get_contents(idx, &s, NULL, NULL);
+        ok = s && strstr(s, "Directories=") && strcmp(n, "default") && strcmp(n, "hicolor") && strcmp(n, "locolor");
+        g_free(s);
+      }
+      if (ok && !g_hash_table_contains(seen, n)) { g_hash_table_add(seen, g_strdup(n)); names = g_list_insert_sorted(names, g_strdup(n), (GCompareFunc)g_ascii_strcasecmp); }
+      g_free(cur); g_free(idx);
+    }
+    if (d) g_dir_close(d);
+    g_free(dirs[i]);
+  }
+  for (GList *l = names; l; l = l->next) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c), l->data, l->data);
+  g_list_free_full(names, g_free);
+  g_hash_table_unref(seen);
+  char *v = sget(g, k, def);
+  if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(c), v)) { gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c), v, v); gtk_combo_box_set_active_id(GTK_COMBO_BOX(c), v); }
+  g_free(v);
+  g_signal_connect(c, "changed", G_CALLBACK(on_combo), key(g, k, TRUE));
+  row(box, title, NULL, c);
+  return c;
+}
+
+static void run(const char *cmd) {
+  char **v = NULL;
+  if (g_shell_parse_argv(cmd, NULL, &v, NULL)) g_spawn_async(NULL, v, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+  g_strfreev(v);
+}
+static void wallpaper(GtkButton *b, gpointer u) {
+  char *p = g_build_filename(cfg, "bin", "labwc-popup", NULL), *c = g_strdup_printf("'%s' wallpaper", p);
+  run(c);
+  g_free(p); g_free(c);
+}
+static void update_now(void) {
+  char *cmd = g_build_filename(g_get_home_dir(), ".local/bin/labwc-ligero", NULL);
+  const char *v[] = {"foot", "-T", "Update", "sh", "-c", "\"$0\" update; echo; printf 'Press Enter to close'; read x", cmd, NULL};
+  g_spawn_async(NULL, (char **)v, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+  g_free(cmd);
+}
+static GtkWidget *button(GtkWidget *box, const char *title, const char *sub, const char *label, GCallback cb) {
+  GtkWidget *b = gtk_button_new_with_label(label);
+  g_signal_connect(b, "clicked", cb, NULL);
+  row(box, title, sub, b);
+  return b;
+}
+
+/* ---------- avisos ---------- */
+static char *dnd_path(void) { return g_build_filename(g_get_user_runtime_dir(), "labwc-dnd", NULL); }
+static void on_dnd(GObject *o, GParamSpec *p) {
+  char *f = dnd_path();
+  if (gtk_switch_get_active(GTK_SWITCH(o))) g_file_set_contents(f, "", 0, NULL); else g_unlink(f);
+  g_free(f);
+}
+static void clear_clip(GtkButton *b, gpointer u) {
+  GtkWidget *d = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(b))), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION, GTK_BUTTONS_OK_CANCEL,
+                                        "Clear the clipboard history?");
+  gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(d), "Pinned items are kept.");
+  if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_OK) {
+    run("cliphist wipe");
+    char *t = g_build_filename(g_get_user_cache_dir(), "labwc-clip", NULL);
+    GDir *dir = g_dir_open(t, 0, NULL);
+    const char *n;
+    while (dir && (n = g_dir_read_name(dir))) { char *f = g_build_filename(t, n, NULL); g_unlink(f); g_free(f); }
+    if (dir) g_dir_close(dir);
+    g_free(t);
+  }
+  gtk_widget_destroy(d);
+}
+
+/* ---------- apps predeterminadas (labwc-mimeapps.list, solo para esta sesion) ---------- */
+typedef struct { const char *title, *type; const char *const *all; } AppKind;
+static const char *const WEB[] = {"x-scheme-handler/http", "x-scheme-handler/https", "text/html", NULL};
+static const char *const DIRS[] = {"inode/directory", NULL};
+static const char *const TXT[] = {"text/plain", NULL};
+static const char *const IMG[] = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml", NULL};
+static const char *const VID[] = {"video/mp4", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo", NULL};
+static const char *const AUD[] = {"audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "audio/mp4", NULL};
+static const char *const PDF[] = {"application/pdf", NULL};
+static const AppKind KINDS[] = {{"Web browser", "x-scheme-handler/https", WEB}, {"Files", "inode/directory", DIRS}, {"Text editor", "text/plain", TXT},
+                                {"Pictures", "image/png", IMG}, {"Videos", "video/mp4", VID}, {"Music", "audio/mpeg", AUD},
+                                {"PDF documents", "application/pdf", PDF}};
+static char *mime_path(void) { return g_build_filename(g_get_user_config_dir(), "labwc-mimeapps.list", NULL); }
+static void on_app(GtkAppChooserButton *b, const AppKind *k) {
+  GAppInfo *a = gtk_app_chooser_get_app_info(GTK_APP_CHOOSER(b));
+  if (!a) return;
+  char *p = mime_path();
+  GKeyFile *m = g_key_file_new();
+  g_key_file_load_from_file(m, p, G_KEY_FILE_KEEP_COMMENTS, NULL);
+  for (int i = 0; k->all[i]; i++) {
+    /* el elegido primero; los anteriores quedan de respaldo */
+    char *old = g_key_file_get_string(m, "Default Applications", k->all[i], NULL), *v;
+    v = old && *old ? g_strdup_printf("%s;%s", g_app_info_get_id(a), old) : g_strdup(g_app_info_get_id(a));
+    char **parts = g_strsplit(v, ";", -1);
+    GString *s = g_string_new(NULL);
+    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+    for (int j = 0; parts[j]; j++)
+      if (*parts[j] && !g_hash_table_contains(seen, parts[j])) { g_hash_table_add(seen, parts[j]); g_string_append_printf(s, "%s;", parts[j]); }
+    g_key_file_set_string(m, "Default Applications", k->all[i], s->str);
+    g_hash_table_unref(seen); g_string_free(s, TRUE); g_strfreev(parts); g_free(old); g_free(v);
+  }
+  g_key_file_save_to_file(m, p, NULL);
+  g_key_file_free(m); g_free(p); g_object_unref(a);
+}
+static void apps_page(GtkWidget *box) {
+  char *p = mime_path();
+  GKeyFile *m = g_key_file_new();
+  g_key_file_load_from_file(m, p, 0, NULL);
+  for (size_t i = 0; i < G_N_ELEMENTS(KINDS); i++) {
+    GtkWidget *b = gtk_app_chooser_button_new(KINDS[i].type);
+    char *cur = g_key_file_get_string(m, "Default Applications", KINDS[i].type, NULL);
+    if (cur) { /* mostrar el que se usa en labwc */
+      char **ids = g_strsplit(cur, ";", -1);
+      for (int j = 0; ids[j]; j++) {
+        GDesktopAppInfo *a = *ids[j] ? g_desktop_app_info_new(ids[j]) : NULL;
+        if (a) {
+          GtkTreeModel *tm = gtk_combo_box_get_model(GTK_COMBO_BOX(b));
+          GtkTreeIter it;
+          gboolean ok = gtk_tree_model_get_iter_first(tm, &it);
+          for (int n = 0; ok; n++, ok = gtk_tree_model_iter_next(tm, &it)) {
+            GAppInfo *x = NULL;
+            gtk_tree_model_get(tm, &it, 0, &x, -1); /* columna 0: GAppInfo */
+            if (x && G_IS_APP_INFO(x) && !g_strcmp0(g_app_info_get_id(x), ids[j])) { gtk_combo_box_set_active(GTK_COMBO_BOX(b), n); ok = FALSE; }
+            if (x && G_IS_OBJECT(x)) g_object_unref(x);
+          }
+          g_object_unref(a);
+          break;
+        }
+      }
+      g_strfreev(ids);
+      g_free(cur);
+    }
+    gtk_widget_set_size_request(b, 240, -1);
+    g_signal_connect(b, "changed", G_CALLBACK(on_app), (gpointer)&KINDS[i]);
+    row(box, KINDS[i].title, NULL, b);
+  }
+  g_key_file_free(m);
+  g_free(p);
+}
+
+/* ---------- memoria ---------- */
+static long kb(const char *path, const char *field) {
+  char *s = NULL;
+  long v = 0;
+  if (g_file_get_contents(path, &s, NULL, NULL)) { char *p = strstr(s, field); if (p) v = atol(p + strlen(field)); }
+  g_free(s);
+  return v;
+}
+static long pid_of(const char *comm) {
+  GDir *d = g_dir_open("/proc", 0, NULL);
+  const char *n;
+  long r = 0;
+  while (d && !r && (n = g_dir_read_name(d))) {
+    if (n[0] < '1' || n[0] > '9') continue;
+    char *p = g_strdup_printf("/proc/%s/comm", n), *s = NULL;
+    if (g_file_get_contents(p, &s, NULL, NULL) && !strcmp(g_strstrip(s), comm)) r = atol(n);
+    g_free(p); g_free(s);
+  }
+  if (d) g_dir_close(d);
+  return r;
+}
+static char *memory_text(void) {
+  long total = kb("/proc/meminfo", "MemTotal:"), avail = kb("/proc/meminfo", "MemAvailable:");
+  char *p = g_strdup_printf("/proc/%ld/status", pid_of("labwc"));
+  long lab = kb(p, "RssAnon:") + kb(p, "RssShmem:");
+  g_free(p);
+  long sh = 0;
+  GDir *d = g_dir_open("/proc", 0, NULL);
+  const char *n;
+  while (d && (n = g_dir_read_name(d))) {
+    if (n[0] < '1' || n[0] > '9') continue;
+    char *c = g_strdup_printf("/proc/%s/comm", n), *s = NULL;
+    if (g_file_get_contents(c, &s, NULL, NULL) && !strcmp(g_strstrip(s), "labwc-shell")) {
+      char *r = g_strdup_printf("/proc/%s/smaps_rollup", n);
+      sh += kb(r, "\nPss:");
+      g_free(r);
+    }
+    g_free(c); g_free(s);
+  }
+  if (d) g_dir_close(d);
+  return g_strdup_printf("Desktop: %ld MB (labwc %ld MB, bar %ld MB)\nWhole system: %ld MB used of %ld MB", (lab + sh) / 1024, lab / 1024, sh / 1024,
+                         (total - avail) / 1024, total / 1024);
+}
+
+/* ---------- restaurar ---------- */
+static void reset(GtkButton *b, gpointer win) {
+  GtkWidget *d = gtk_message_dialog_new(GTK_WINDOW(win), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION, GTK_BUTTONS_OK_CANCEL, "Restore all settings to default?");
+  gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(d), "Wallpaper, default apps and clipboard history are not changed.");
+  int r = gtk_dialog_run(GTK_DIALOG(d));
+  gtk_widget_destroy(d);
+  if (r != GTK_RESPONSE_OK) return;
+  if (save_id) { g_source_remove(save_id); save_id = 0; }
+  g_key_file_free(kf);
+  kf = g_key_file_new();
+  g_key_file_set_string(kf, "appearance", "accent", "#0078d4"); /* escribe algo para que la barra note el cambio */
+  need_apply = TRUE;
+  do_save(NULL);
+  /* reabrir con los valores nuevos */
+  char *self = g_file_read_link("/proc/self/exe", NULL);
+  char *v[] = {self, NULL};
+  g_spawn_async(NULL, v, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+  g_free(self);
+  gtk_main_quit();
+}
+
+static const char *CSS =
+    "window, .sidebar, stack{background:#1f2228;color:#e6e6e6}"
+    "stacksidebar list{background:#191c21;border-right:1px solid #2c3038}"
+    "stacksidebar row{padding:10px 18px;color:#c8ccd4}stacksidebar row:selected{background:#2a2e37;color:#fff;box-shadow:inset 3px 0 0 @accent}"
+    ".title{font-size:20px;font-weight:bold;margin-bottom:6px}"
+    ".section{color:@accent;font-weight:bold;margin-top:14px}"
+    ".row{background:#262a31;border-radius:6px;padding:10px 14px;margin:2px 0}"
+    ".dim{color:#8b909a;font-size:12px}"
+    "switch{background:#4a4f5b;border:none;border-radius:12px}switch:checked{background:@accent}switch slider{background:#fff;border:none;border-radius:10px;min-width:18px;min-height:18px;margin:2px}"
+    "scale highlight{background:@accent}"
+    "button.suggested-action{background:@accent;color:#fff}";
+
+int main(int argc, char **argv) {
+  g_set_prgname("labwc-settings");
+  gtk_init(&argc, &argv);
+  cfg = g_build_filename(g_get_user_config_dir(), "labwc", NULL);
+  ini_path = g_build_filename(cfg, "settings.ini", NULL);
+  kf = g_key_file_new();
+  g_key_file_load_from_file(kf, ini_path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+  g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
+
+  char *accent = sget("appearance", "accent", "#0078d4");
+  char *css = g_strdup_printf("@define-color accent %s;%s", accent, CSS);
+  GtkCssProvider *pv = gtk_css_provider_new();
+  gtk_css_provider_load_from_data(pv, css, -1, NULL);
+  gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(pv), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  g_free(css);
+
+  GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  gtk_window_set_title(GTK_WINDOW(win), "Settings");
+  gtk_window_set_icon_name(GTK_WINDOW(win), "preferences-system");
+  gtk_window_set_default_size(GTK_WINDOW(win), 860, 600);
+  g_signal_connect(win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  GtkWidget *stack = gtk_stack_new(), *side = gtk_stack_sidebar_new();
+  gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_NONE);
+  gtk_stack_sidebar_set_stack(GTK_STACK_SIDEBAR(side), GTK_STACK(stack));
+  gtk_widget_set_size_request(side, 200, -1);
+  gtk_box_pack_start(GTK_BOX(h), side, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(h), stack, TRUE, TRUE, 0);
+  gtk_container_add(GTK_CONTAINER(win), h);
+  GtkStack *st = GTK_STACK(stack);
+
+  /* Apariencia */
+  GtkWidget *b = page(st, "Personalization", "Personalization");
+  section(b, "Colors");
+  GtkWidget *cb = gtk_color_button_new();
+  GdkRGBA rgba;
+  gdk_rgba_parse(&rgba, accent);
+  gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(cb), &rgba);
+  g_signal_connect(cb, "color-set", G_CALLBACK(on_color), key("appearance", "accent", TRUE));
+  row(b, "Accent color", "Start button, selected items and highlights", cb);
+  section(b, "Background");
+  button(b, "Wallpaper", "A picture or a solid color", "Change...", G_CALLBACK(wallpaper));
+  section(b, "Text and icons");
+  spin(b, "Taskbar text size", "In pixels (default 13)", "appearance", "font_px", 13, 10, 20, FALSE);
+  theme_combo(b, "Icons", "appearance", "icon_theme", "Papirus-Dark", FALSE);
+  const char *ec = g_getenv("XCURSOR_THEME");
+  theme_combo(b, "Mouse pointer", "appearance", "cursor_theme", ec ? ec : "default", TRUE);
+  const char *es = g_getenv("XCURSOR_SIZE");
+  combo(b, "Pointer size", NULL, "appearance", "cursor_size", es ? es : "24", TRUE, "24", "Normal (24)", "32", "Large (32)", "48", "Extra large (48)", NULL);
+  g_free(accent);
+
+  /* Barra */
+  b = page(st, "Taskbar", "Taskbar");
+  section(b, "Position");
+  combo(b, "Taskbar location", NULL, "bar", "position", "bottom", TRUE, "bottom", "Bottom", "top", "Top", NULL);
+  spin(b, "Height", "In pixels (default 40)", "bar", "height", 40, 28, 64, FALSE);
+  section(b, "Clock");
+  sw(b, "24-hour clock", NULL, "bar", "clock_24h", FALSE, FALSE);
+  sw(b, "Show the date", NULL, "bar", "show_date", TRUE, FALSE);
+  section(b, "Buttons");
+  sw(b, "Bluetooth", NULL, "bar", "show_bluetooth", TRUE, FALSE);
+  sw(b, "Keyboard language", "Only when you use more than one", "bar", "show_layout", TRUE, FALSE);
+  sw(b, "Power", NULL, "bar", "show_power", TRUE, FALSE);
+  sw(b, "Show desktop", "The small button at the far end", "bar", "show_desktop_button", TRUE, FALSE);
+
+  /* Teclado y raton */
+  b = page(st, "Keyboard & mouse", "Keyboard & mouse");
+  section(b, "Keyboard");
+  const char *el = g_getenv("XKB_DEFAULT_LAYOUT"), *ev = g_getenv("XKB_DEFAULT_VARIANT");
+  entry(b, "Languages", "Layout codes separated by commas, e.g. us,es or latam", "keyboard", "layouts", el && *el ? el : "us", TRUE);
+  entry(b, "Variants", "Optional, one per language, e.g. alt-intl,", "keyboard", "variants", ev ? ev : "", TRUE);
+  combo(b, "Switch language with", NULL, "keyboard", "switch", "grp:win_space_toggle", TRUE, "grp:win_space_toggle", "Win + Space", "grp:alt_shift_toggle",
+        "Alt + Shift", "grp:ctrl_shift_toggle", "Ctrl + Shift", "grp:caps_toggle", "Caps Lock", NULL);
+  section(b, "Touchpad and mouse");
+  sw(b, "Tap to click", NULL, "touchpad", "tap", TRUE, TRUE);
+  sw(b, "Natural scrolling", "Content moves with your fingers", "touchpad", "natural_scroll", TRUE, TRUE);
+  sw(b, "Turn off touchpad while typing", "Leave off to move and type at the same time (games)", "touchpad", "disable_while_typing", FALSE, TRUE);
+  GtkWidget *sc = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, -1, 1, 0.1);
+  gtk_scale_set_draw_value(GTK_SCALE(sc), FALSE);
+  gtk_widget_set_size_request(sc, 220, -1);
+  char *sp = sget("touchpad", "speed", "0");
+  gtk_range_set_value(GTK_RANGE(sc), g_ascii_strtod(sp, NULL));
+  g_free(sp);
+  g_signal_connect(sc, "value-changed", G_CALLBACK(on_scale), key("touchpad", "speed", TRUE));
+  row(b, "Pointer speed", NULL, sc);
+  sw(b, "Mouse acceleration", "Off is better for games: the pointer moves the same at any speed (touchpad not affected)", "mouse", "acceleration", FALSE, TRUE);
+
+  /* Energia */
+  b = page(st, "Power", "Power");
+  section(b, "When I'm away");
+  combo(b, "Lock the screen after", "Videos playing keep it awake", "power", "lock_minutes", "10", FALSE, "0", "Never", "5", "5 minutes", "10", "10 minutes",
+        "15", "15 minutes", "30", "30 minutes", "60", "1 hour", NULL);
+  combo(b, "Sleep after", NULL, "power", "suspend_minutes", "30", FALSE, "0", "Never", "15", "15 minutes", "30", "30 minutes", "60", "1 hour", "120",
+        "2 hours", NULL);
+
+  /* Notificaciones */
+  b = page(st, "Notifications", "Notifications");
+  GtkWidget *dnd = gtk_switch_new();
+  char *df = dnd_path();
+  gtk_switch_set_active(GTK_SWITCH(dnd), g_file_test(df, G_FILE_TEST_EXISTS));
+  g_free(df);
+  g_signal_connect(dnd, "notify::active", G_CALLBACK(on_dnd), NULL);
+  row(b, "Do not disturb", "Notifications go straight to the list", dnd);
+  spin(b, "Show notifications for", "Seconds", "notifications", "timeout", 6, 2, 30, FALSE);
+  combo(b, "Position", NULL, "notifications", "position", "bottom-right", FALSE, "bottom-right", "Bottom right", "top-right", "Top right", NULL);
+
+  /* Portapapeles */
+  b = page(st, "Clipboard", "Clipboard");
+  sw(b, "Keep history after restarting", "Text and pictures stay in Win + V", "clipboard", "keep_after_restart", TRUE, FALSE);
+  spin(b, "Items to remember", NULL, "clipboard", "max_items", 25, 5, 200, FALSE);
+  button(b, "Clear history", "Pinned items are kept", "Clear", G_CALLBACK(clear_clip));
+
+  /* Apps */
+  b = page(st, "Default apps", "Default apps");
+  apps_page(b);
+
+  /* Acerca de */
+  b = page(st, "About", "About");
+  char *mt = memory_text();
+  GtkWidget *ml = gtk_label_new(mt);
+  g_free(mt);
+  gtk_label_set_xalign(GTK_LABEL(ml), 0);
+  row(b, "Memory", NULL, ml);
+  /* version y actualizar (labwc-ligero update en una terminal) */
+  char *vf = g_build_filename(g_get_user_config_dir(), "labwc", "VERSION", NULL), *vt = NULL;
+  if (g_file_get_contents(vf, &vt, NULL, NULL)) g_strstrip(vt);
+  g_free(vf);
+  button(b, "Version", vt && *vt ? vt : "Unknown", "Check for updates", G_CALLBACK(update_now));
+  g_free(vt);
+  GtkWidget *rb = gtk_button_new_with_label("Restore defaults");
+  g_signal_connect(rb, "clicked", G_CALLBACK(reset), win);
+  row(b, "Restore defaults", "Puts every setting back as it came", rb);
+
+  gtk_widget_show_all(win);
+  gtk_main();
+  if (save_id) { g_source_remove(save_id); do_save(NULL); } /* guardar lo pendiente al cerrar */
+  return 0;
+}

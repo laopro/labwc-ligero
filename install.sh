@@ -1,0 +1,192 @@
+#!/bin/sh
+# labwc-ligero: lleva este escritorio estilo Windows (labwc) a otra compu, igualito.
+# Uso: ./install.sh [--yes] [--no-packages] [--no-system] [--pixman] [--update]
+# --update: lo usa 'labwc-ligero update'; conserva tus ajustes, fondo, teclado y apps predeterminadas
+# --pixman: compus muy viejas; dibuja con el procesador (unos 20 MB menos, mas uso de CPU con videos)
+# Deja un registro en ~/labwc-ligero-install.log
+set -u
+cd "$(dirname "$0")"
+YES=0 PKGS=1 SYS=1 PIXMAN=0 UPD=0
+for a in "$@"; do case $a in --yes|-y) YES=1 ;; --no-packages) PKGS=0 ;; --no-system) SYS=0 ;; --pixman) PIXMAN=1 ;; --update) UPD=1 YES=1 SYS=0 ;; -h|--help) sed -n 2,6p "$0"; exit 0 ;; esac; done
+LOG="$HOME/labwc-ligero-install.log"
+exec 3>&1; : > "$LOG"
+say()  { printf '\033[1;34m==>\033[0m %s\n' "$*" >&3; echo "==> $*" >> "$LOG"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&3; echo "!! $*" >> "$LOG"; WARNS="${WARNS:-}\n - $*"; }
+die()  { printf '\033[1;31mERROR:\033[0m %s\nMira %s\n' "$*" "$LOG" >&3; echo "ERROR $*" >> "$LOG"; exit 1; }
+run()  { echo "+ $*" >> "$LOG"; "$@" >> "$LOG" 2>&1; }
+ask()  { [ $YES = 1 ] && return 0; printf '%s [S/n] ' "$1" >&3; read -r r </dev/tty || r=; case $r in n|N|no) return 1 ;; esac; }
+[ "$(id -u)" = 0 ] && die "Ejecutalo con tu usuario normal, no como root (te pedira la contrasena)."
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+if command -v sudo >/dev/null; then SUDO=sudo; elif command -v doas >/dev/null; then SUDO=doas; else SUDO=; fi
+root() { if [ -n "$SUDO" ]; then echo "+ $SUDO $*" >> "$LOG"; $SUDO "$@" </dev/tty 2>>"$LOG"; else su -c "$*" </dev/tty; fi; }
+
+# ---------- paquetes ----------
+CORE="labwc fuzzel foot swaylock grim slurp wl-clipboard"
+if [ $PKGS = 1 ]; then
+  if command -v pacman >/dev/null; then
+    PM=pacman
+    LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
+      networkmanager bluez bluez-utils pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+      udisks2 gvfs polkit power-profiles-daemon papirus-icon-theme noto-fonts xdg-user-dirs swappy bluetui
+      base-devel pkgconf gtk3 gtk-layer-shell libpulse json-glib wayland fcft pixman systemd-libs"
+    # pipewire-pulse choca con pulseaudio: solo si no esta pulseaudio
+    pacman -Qq pulseaudio >/dev/null 2>&1 || LIST="$LIST pipewire-pulse"
+    got() { pacman -Qq "$1" >/dev/null 2>&1 || pacman -Qqg "$1" >/dev/null 2>&1; }
+    [ $UPD = 1 ] || say "Actualizando la lista de paquetes (pide tu contrasena)..."
+    [ $UPD = 1 ] || root pacman -Sy --noconfirm >/dev/null || warn "No se pudo actualizar la lista de paquetes"
+    have() { pacman -Si "$1" >/dev/null 2>&1 || pacman -Sg "$1" >/dev/null 2>&1; }
+    inst() { root pacman -S --needed --noconfirm "$@"; }
+  elif command -v dnf >/dev/null; then
+    PM=dnf
+    LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
+      NetworkManager-tui bluez pipewire-pulseaudio wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+      udisks2 gvfs polkit power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
+      gcc make pkgconf-pkg-config gtk3-devel gtk-layer-shell-devel pulseaudio-libs-devel json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel"
+    got() { rpm -q "$1" >/dev/null 2>&1; }
+    have() { dnf -q list "$1" >/dev/null 2>&1; }
+    inst() { root dnf install -y "$@"; }
+  elif command -v apt-get >/dev/null; then
+    PM=apt
+    LIST="labwc fuzzel foot swaylock grim slurp wl-clipboard cliphist wtype brightnessctl playerctl libnotify-bin btop
+      pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
+      xdg-desktop-portal-gtk udisks2 gvfs polkitd power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
+      build-essential pkg-config libgtk-3-dev libgtk-layer-shell-dev libpulse-dev libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev"
+    got() { dpkg -s "$1" >/dev/null 2>&1; }
+    [ $UPD = 1 ] || root apt-get update >/dev/null
+    have() { apt-cache show "$1" >/dev/null 2>&1; }
+    inst() { root apt-get install -y --no-install-recommends "$@"; }
+  else
+    PM=none; warn "No reconozco tu gestor de paquetes: instala a mano $CORE y las librerias de desarrollo de gtk3, gtk-layer-shell, libpulse, json-glib, wayland, fcft, pixman y libsystemd"
+  fi
+  if [ "$PM" != none ]; then
+    say "Revisando paquetes..."
+    OK= MISS=
+    # al actualizar solo se instala lo que falte (sin pedir contrasena si no falta nada)
+    [ $UPD = 1 ] && { n=; for p in $LIST; do got "$p" || n="$n $p"; done; LIST=$n; }
+    for p in $LIST; do if have "$p"; then OK="$OK $p"; else MISS="$MISS $p"; fi; done
+    [ -n "$MISS" ] && warn "No estan en tus repositorios (se omiten):$MISS"
+    [ -n "$OK" ] && say "Instalando paquetes..."
+    # shellcheck disable=SC2086
+    if [ -n "$OK" ] && ! inst $OK; then
+      warn "Fallo la instalacion en bloque; probando uno por uno"
+      for p in $OK; do inst "$p" >/dev/null 2>&1 || warn "No se pudo instalar $p"; done
+    fi
+  fi
+fi
+for p in labwc fuzzel foot; do command -v $p >/dev/null || die "Falta $p (no se pudo instalar)."; done
+for p in cc make pkg-config wayland-scanner; do command -v $p >/dev/null || die "Falta $p para compilar."; done
+pkg-config --exists gtk+-3.0 gtk-layer-shell-0 libpulse-mainloop-glib json-glib-1.0 wayland-client pixman-1 libsystemd || die "Faltan librerias de desarrollo (gtk3, gtk-layer-shell, libpulse, json-glib, wayland, pixman, libsystemd)."
+[ -f /usr/include/fcft/fcft.h ] || die "Falta fcft (libreria de texto de foot y fuzzel) con sus cabeceras."
+
+# ---------- respaldo ----------
+B="$CFG/labwc-ligero-respaldo-$(date +%Y%m%d-%H%M%S)"
+for d in labwc waybar-labwc xdg-desktop-portal xdg-desktop-portal-wlr foot libfm labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini; do
+  [ -e "$CFG/$d" ] && { mkdir -p "$B/$(dirname "$d")"; cp -a "$CFG/$d" "$B/$d"; }
+done
+[ -d "$B" ] && say "Tu configuracion anterior quedo en $B"
+# solo los 3 respaldos mas recientes
+ls -d "$CFG"/labwc-ligero-respaldo-* 2>/dev/null | head -n -3 | while read -r o; do rm -rf "$o"; done
+
+# ---------- archivos ----------
+say "Copiando el escritorio..."
+# en una actualizacion lo personal se queda como esta
+KEEP="labwc/settings.ini labwc/wallpaper labwc/environment labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini"
+keep() { [ $UPD = 1 ] && [ -e "$CFG/$1" ] && case " $KEEP " in *" $1 "*) return 0 ;; esac; return 1; }
+WP=$(ls extras/wallpaper.* 2>/dev/null | head -1)
+[ $UPD = 1 ] && [ -e "$CFG/labwc/wallpaper" ] && WP=
+if [ -n "$WP" ]; then mkdir -p "$DATA/labwc-ligero"; cp "$WP" "$DATA/labwc-ligero/"; WP="$DATA/labwc-ligero/${WP##*/}"; fi
+copy() {
+  mkdir -p "$(dirname "$2")"
+  sed -e "s|@CFG@|$CFG/labwc|g" -e "s|@HOME@|$HOME|g" -e "s|@WALLPAPER@|${WP:-#24344d}|g" "$1" > "$2"
+  if [ -x "$1" ]; then chmod +x "$2"; fi
+}
+find config -type f | while read -r f; do keep "${f#config/}" || copy "$f" "$CFG/${f#config/}"; done
+copy themes/Win/openbox-3/themerc "$HOME/.themes/Win/openbox-3/themerc"
+for f in applications/*.desktop; do copy "$f" "$DATA/applications/${f##*/}"; done
+[ -d extras/icons ] && { mkdir -p "$HOME/.icons"; cp -r extras/icons/. "$HOME/.icons/"; }
+# comando para actualizar: labwc-ligero update
+mkdir -p "$HOME/.local/bin" "$DATA/labwc-ligero"
+cp bin/labwc-ligero "$HOME/.local/bin/labwc-ligero"; chmod +x "$HOME/.local/bin/labwc-ligero"
+HERE=$(pwd -P)
+if [ -d .git ]; then
+  git log -1 --format='%cd (%h)' --date=format:'%Y-%m-%d %H:%M' > "$CFG/labwc/VERSION" 2>/dev/null || true
+  # copia propia de GitHub para las actualizaciones (si se instalo desde un git clone)
+  if [ "$HERE" != "$(cd "$DATA/labwc-ligero/repo" 2>/dev/null && pwd -P)" ]; then
+    rm -rf "$DATA/labwc-ligero/repo"; cp -a . "$DATA/labwc-ligero/repo"
+  fi
+else
+  cp VERSION "$CFG/labwc/VERSION" 2>/dev/null || true
+fi
+E="$CFG/labwc/environment"
+# cosas de KDE solo si KDE esta instalado
+command -v plasmashell >/dev/null || sed -i '/^QT_QPA_PLATFORMTHEME=kde$/d; /^XDG_MENU_PREFIX=plasma-$/d' "$E"
+# cursor que no existe -> el normal
+cur=$(sed -n 's/^XCURSOR_THEME=//p' "$E")
+if [ -n "$cur" ] && [ ! -d "$HOME/.icons/$cur" ] && [ ! -d "/usr/share/icons/$cur" ]; then sed -i '/^XCURSOR_THEME=/d' "$E"; fi
+grep -q '^XDG_CURRENT_DESKTOP=' "$E" || echo 'XDG_CURRENT_DESKTOP=labwc:wlroots' >> "$E"
+[ $UPD = 1 ] || sed -i '/^WLR_RENDERER=/d' "$E"
+[ $PIXMAN = 1 ] && { echo 'WLR_RENDERER=pixman' >> "$E"; say "Dibujo por procesador activado (--pixman)"; }
+# la barra anterior (waybar) ya no se usa
+rm -rf "$CFG/waybar-labwc"
+
+# ---------- compilar ----------
+say "Compilando las partes en C..."
+rm -rf "$CFG/labwc/src"; cp -r src "$CFG/labwc/src"
+run make -C "$CFG/labwc/src" -B || die "No compilo (detalles en el registro)."
+[ -x "$CFG/labwc/bin/labwc-popup" ] && [ -x "$CFG/labwc/bin/labwc-shell" ] && [ -x "$CFG/labwc/bin/labwc-settings" ] || die "No se generaron los programas."
+
+# ---------- sistema ----------
+if [ $SYS = 1 ]; then
+  if [ -d /etc/polkit-1 ] && ask "Permitir montar discos y USB sin contrasena?"; then
+    g=wheel; getent group wheel >/dev/null || g=sudo
+    sed "s/isInGroup(\"wheel\")/isInGroup(\"$g\")/" system/50-udisks-mount.rules > "$DATA/labwc-ligero-udisks.rules"
+    root install -Dm644 "$DATA/labwc-ligero-udisks.rules" /etc/polkit-1/rules.d/50-udisks-mount.rules || warn "No se instalo la regla de discos"
+    rm -f "$DATA/labwc-ligero-udisks.rules"
+  fi
+  # red: activar NetworkManager solo si no hay otro gestor de red funcionando (si no, te quedarias sin internet)
+  if ! systemctl is-active -q NetworkManager 2>/dev/null; then
+    if systemctl is-active -q iwd 2>/dev/null || systemctl is-active -q systemd-networkd 2>/dev/null || systemctl is-active -q connman 2>/dev/null; then
+      warn "Tu red usa otro gestor (iwd/systemd-networkd): el panel de Wi-Fi no funcionara hasta que cambies a NetworkManager"
+    elif systemctl list-unit-files NetworkManager.service >/dev/null 2>&1; then root systemctl enable --now NetworkManager || true; fi
+  fi
+  for s in bluetooth power-profiles-daemon; do
+    systemctl list-unit-files "$s.service" >/dev/null 2>&1 && ! systemctl is-enabled -q "$s" 2>/dev/null && { root systemctl enable --now "$s" || true; }
+  done
+  # en Arch el usuario necesita estos grupos para brillo y discos
+  for g in video storage; do getent group $g >/dev/null && ! id -nG | grep -qw $g && root usermod -aG $g "$USER"; done
+fi
+systemctl --user daemon-reload 2>/dev/null || true
+command -v xdg-user-dirs-update >/dev/null && xdg-user-dirs-update || true
+
+# ---------- arranque ----------
+DM=0; [ -e /etc/systemd/system/display-manager.service ] && DM=1
+if [ $UPD = 0 ] && [ $DM = 0 ] && ask "No tienes pantalla de inicio de sesion. Arrancar el escritorio al entrar en tty1?"; then
+  line='[ "$(tty)" = /dev/tty1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && exec labwc # labwc-ligero'
+  for p in "$HOME/.bash_profile" "$HOME/.zprofile" "$HOME/.profile"; do
+    case $p in *bash_profile) [ -e "$p" ] || continue ;; *zprofile) command -v zsh >/dev/null || continue ;; esac
+    grep -q 'labwc-ligero' "$p" 2>/dev/null || echo "$line" >> "$p"
+  done
+  if command -v fish >/dev/null; then
+    mkdir -p "$CFG/fish/conf.d"
+    printf 'if status is-login; and test (tty) = /dev/tty1; and not set -q WAYLAND_DISPLAY\n    exec labwc\nend\n' > "$CFG/fish/conf.d/labwc-ligero.fish"
+  fi
+fi
+
+# ---------- actualizacion: aplicar ya, sin cerrar sesion ----------
+if [ $UPD = 1 ]; then
+  "$CFG/labwc/apply" >/dev/null 2>&1 || true   # settings.ini -> rc.xml, teclado, raton, fuzzel
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && pgrep -x labwc >/dev/null; then
+    labwc --reconfigure 2>/dev/null || true
+    pkill -x labwc-shell 2>/dev/null && sleep 1
+    setsid -f "$CFG/labwc/bin/labwc-shell" >/dev/null 2>&1 </dev/null || true
+  fi
+  say "Actualizado a: $(cat "$CFG/labwc/VERSION" 2>/dev/null)"
+  [ -n "${WARNS:-}" ] && printf "\033[1;33mAvisos:\033[0m$WARNS\n" >&3
+  exit 0
+fi
+say "Listo."
+[ -n "${WARNS:-}" ] && printf "\033[1;33mAvisos:\033[0m$WARNS\n" >&3
+if [ $DM = 1 ]; then echo "Cierra sesion y elige 'labwc' en la pantalla de inicio." >&3
+else echo "Reinicia y entra con tu usuario en la pantalla negra (tty1)." >&3; fi
+echo "Registro completo: $LOG" >&3

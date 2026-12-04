@@ -1,0 +1,14 @@
+#!/bin/sh
+# Resumen de RAM: total del sistema, el escritorio y lo que mas gasta.  Uso: ~/.config/labwc/ram
+free -m | awk 'NR==2{printf "Sistema completo en uso: %d MB de %d MB (cache de disco aparte: %d MB)\n", $3, $2, $6}'
+k=$(awk '/^SUnreclaim:/{print int($2/1024)}' /proc/meminfo)
+echo "  de eso, memoria interna del kernel: $k MB"
+l=$(pgrep -x labwc | head -1)
+la=$(awk '/^(RssAnon|RssShmem):/{s+=$2} END{print int(s/1024)}' /proc/$l/status 2>/dev/null)
+sh=0; for p in $(pgrep -x labwc-shell); do sh=$((sh + $(awk '/^Pss:/{print int($2/1024)}' /proc/$p/smaps_rollup))); done
+echo "Nuestro escritorio: $((la + sh)) MB (labwc $la MB + barra $sh MB)"
+echo
+echo "Programas de tu usuario (MB):"
+for p in $(pgrep -u "$(id -u)"); do
+  v=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null) && [ -n "$v" ] && echo "$v $(cat /proc/$p/comm)"
+done | awk '{a[$2]+=$1} END{for (k in a) if (a[k] > 1024) printf "%7.1f  %s\n", a[k]/1024, k}' | sort -rn

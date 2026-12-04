@@ -1,0 +1,686 @@
+/* Barra: Inicio, ventanas abiertas, bandeja, red, sonido, idioma, bateria, reloj y botones */
+#include "shell.h"
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { K_NONE, K_START, K_TASK, K_TRAY, K_DRIVES, K_NET, K_BT, K_VOL, K_LAYOUT, K_BAT, K_CLOCK, K_POWER, K_NOTIF, K_DESK };
+typedef struct { int x, w, kind, idx; } Hit;
+typedef struct { Hit hit[96]; int n, hk, hi; } BarData;
+
+/* ---------- estado de los modulos ---------- */
+static char clock_s[64], net_s[32], vol_s[32], bat_s[32], layout_s[8];
+static bool bat_low, have_bat;
+static char *layouts[4];
+static int nlayouts;
+static char *led_paths[8];
+static int nleds;
+
+/* ---------- ventanas ---------- */
+typedef struct Win {
+  struct wl_list link;
+  struct zwlr_foreign_toplevel_handle_v1 *h;
+  char *title, *app_id, *icon;
+  bool max, min, active, full;
+  int hidden; /* mostrar escritorio: 1 estaba visible, 2 ademas activa */
+} Win;
+static struct wl_list wins;
+/* arrastrar un boton para reordenar; el clic izquierdo actua al soltar */
+static struct { Win *w; int x0; bool moved; } drag;
+static int nwins;
+
+/* ---------- menu emergente ---------- */
+static struct {
+  Surf surf;
+  MItem *items;
+  int n, hover;
+  MenuFn fn;
+  void *data;
+  void (*free_data)(void *);
+  bool open;
+} M;
+#define ITEM_H 28
+#define SEP_H 9
+
+static bool flag_up(void) {
+  char *p = path_join(G.rt, "labwc-bar-up");
+  bool e = !access(p, F_OK);
+  free(p);
+  return e;
+}
+static void set_layer(void) {
+  bool up = M.open || flag_up();
+  Output *o;
+  wl_list_for_each(o, &G.outputs, link) {
+    if (!o->bar.ls || o->bar_up == up) continue;
+    o->bar_up = up;
+    zwlr_layer_surface_v1_set_layer(o->bar.ls, up ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_TOP);
+    wl_surface_commit(o->bar.s);
+  }
+}
+static bool panel_was_open;
+void bar_flag_changed(void) {
+  set_layer();
+  bool open = flag_up();
+  if (panel_was_open && !open) { bar_refresh_volume(); bar_refresh_net(); } /* se cerro un panel: puede haber cambiado algo */
+  panel_was_open = open;
+}
+bool any_menu_open(void) { return M.open; }
+
+void menu_close(void) {
+  if (!M.open) return;
+  M.open = false;
+  surf_destroy(&M.surf);
+  for (int i = 0; i < M.n; i++) free(M.items[i].label);
+  free(M.items);
+  if (M.free_data) M.free_data(M.data);
+  M.items = NULL; M.n = 0; M.data = NULL; M.free_data = NULL;
+  set_layer();
+}
+static int item_y(int i) {
+  int y = 4;
+  for (int k = 0; k < i; k++) y += M.items[k].sep ? SEP_H : ITEM_H;
+  return y;
+}
+static void menu_paint(Surf *f, Ctx *c) {
+  fill(c, 0, 0, f->w, f->h, C_BORDER);
+  fill(c, 1, 1, f->w - 2, f->h - 2, C_MENU);
+  for (int i = 0; i < M.n; i++) {
+    MItem *it = &M.items[i];
+    int y = item_y(i);
+    if (it->sep) { fill(c, 1, y + 4, f->w - 2, 1, C_BORDER); continue; }
+    bool hot = i == M.hover && it->enabled && !it->header;
+    if (hot) fill(c, 1, y, f->w - 2, ITEM_H, C_ACCENT);
+    uint32_t col = hot ? C_WHITE : (!it->enabled || it->header) ? C_DIM : C_FG;
+    if (it->toggle && it->checked) text_draw(c, F_NORMAL, 5, y, ITEM_H, 0, col, "✓");
+    text_draw(c, it->header ? F_BOLD : F_NORMAL, 18 + it->indent * 12, y, ITEM_H, f->w - 36 - it->indent * 12, col, it->label);
+  }
+}
+static int menu_at(int y) {
+  for (int i = 0; i < M.n; i++) {
+    int t = item_y(i);
+    if (y >= t && y < t + (M.items[i].sep ? SEP_H : ITEM_H)) return i;
+  }
+  return -1;
+}
+static void menu_motion(Surf *f, int x, int y) {
+  int h = menu_at(y);
+  if (h != M.hover) { M.hover = h; surf_dirty(f); }
+}
+static void menu_leave(Surf *f) { M.hover = -1; surf_dirty(f); }
+static void menu_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
+  int i = menu_at(y);
+  if (i < 0 || !M.items[i].enabled || M.items[i].sep || M.items[i].header) return;
+  int id = M.items[i].id;
+  MenuFn fn = M.fn;
+  void *data = M.data;
+  void (*fd)(void *) = M.free_data;
+  M.free_data = NULL; /* el dato vive hasta despues de la accion */
+  menu_close();
+  fn(id, data);
+  if (fd) fd(data);
+}
+static void menu_done(Surf *f) { menu_close(); }
+
+void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *)) {
+  menu_close();
+  if (!n || !bar->ls) {
+    for (int i = 0; i < n; i++) free(items[i].label);
+    free(items);
+    if (free_data) free_data(data);
+    return;
+  }
+  panel("close"); /* nada de Inicio ni paneles encima del menu */
+  Ctx t = {NULL, bar->scale};
+  int w = 160, h = 8;
+  for (int i = 0; i < n; i++) {
+    if (!items[i].sep) w = MAX(w, text_width(&t, items[i].header ? F_BOLD : F_NORMAL, items[i].label) + 40 + items[i].indent * 12);
+    h += items[i].sep ? SEP_H : ITEM_H;
+  }
+  w = MIN(w, 480);
+  M.items = items; M.n = n; M.fn = fn; M.data = data; M.free_data = free_data; M.hover = -1; M.open = true;
+  surf_init(&M.surf);
+  M.surf.paint = menu_paint;
+  M.surf.motion = menu_motion;
+  M.surf.leave = menu_leave;
+  M.surf.press = menu_press;
+  M.surf.closed = menu_done;
+  set_layer();
+  surf_popup(&M.surf, bar, ax, 0, aw, BAR_H, w, h, !S.bar_top);
+}
+
+/* ---------- acciones sobre ventanas ---------- */
+static void activate(Win *w) {
+  if (w->min) zwlr_foreign_toplevel_handle_v1_unset_minimized(w->h);
+  zwlr_foreign_toplevel_handle_v1_activate(w->h, G.seat);
+}
+static void launch_desktop(const char *app_id) {
+  char *exec = desktop_lookup(app_id, "Exec");
+  if (!exec) return;
+  char *o = exec, *d = exec; /* quitar %f %u ... */
+  for (; *o; o++) {
+    if (*o == '%' && o[1]) { if (o[1] == '%') *d++ = '%'; o++; continue; }
+    *d++ = *o;
+  }
+  *d = 0;
+  spawn_sh(exec);
+  free(exec);
+}
+enum { A_NEW = 1, A_RESTORE, A_MIN, A_MAX, A_FULL, A_CLOSE };
+static void task_action(int id, void *data) {
+  Win *w = data, *x;
+  bool alive = false;
+  wl_list_for_each(x, &wins, link) alive |= x == w;
+  if (!alive) return;
+  switch (id) {
+  case A_NEW: launch_desktop(w->app_id); break;
+  case A_RESTORE:
+    if (w->full) zwlr_foreign_toplevel_handle_v1_unset_fullscreen(w->h);
+    else if (!w->min && w->max) zwlr_foreign_toplevel_handle_v1_unset_maximized(w->h);
+    activate(w);
+    break;
+  case A_MIN: zwlr_foreign_toplevel_handle_v1_set_minimized(w->h); break;
+  case A_MAX: activate(w); zwlr_foreign_toplevel_handle_v1_set_maximized(w->h); break;
+  case A_FULL:
+    activate(w);
+    if (w->full) zwlr_foreign_toplevel_handle_v1_unset_fullscreen(w->h);
+    else zwlr_foreign_toplevel_handle_v1_set_fullscreen(w->h, NULL);
+    break;
+  case A_CLOSE: zwlr_foreign_toplevel_handle_v1_close(w->h); break;
+  }
+}
+static void task_menu(Surf *bar, Win *w, int x, int width) {
+  MItem *it = calloc(9, sizeof *it);
+  int n = 0;
+  char *path = desktop_lookup(w->app_id, "path");
+  if (path) {
+    it[n++] = (MItem){strdup("New window"), A_NEW, true};
+    it[n++] = (MItem){strdup(""), 0, false, true};
+    free(path);
+  }
+  it[n++] = (MItem){strdup("Restore"), A_RESTORE, w->min || w->max || w->full};
+  it[n++] = (MItem){strdup("Minimize"), A_MIN, !w->min};
+  it[n++] = (MItem){strdup("Maximize"), A_MAX, !w->max || w->min};
+  it[n++] = (MItem){strdup(w->full ? "Exit full screen" : "Full screen"), A_FULL, true};
+  it[n++] = (MItem){strdup(""), 0, false, true};
+  it[n++] = (MItem){strdup("Close"), A_CLOSE, true};
+  menu_show(bar, x, width, it, n, task_action, w, NULL);
+}
+static void show_desktop(void) {
+  panel("close");
+  Win *w, *front = NULL;
+  bool any = false;
+  wl_list_for_each(w, &wins, link) any |= !w->min;
+  if (any) { /* minimizar todo y recordar que estaba a la vista */
+    wl_list_for_each(w, &wins, link) {
+      w->hidden = w->min ? 0 : w->active ? 2 : 1;
+      if (w->hidden) zwlr_foreign_toplevel_handle_v1_set_minimized(w->h);
+    }
+  } else { /* segunda pulsacion: devolverlas */
+    wl_list_for_each(w, &wins, link) {
+      if (w->hidden == 2) front = w;
+      else if (w->hidden) zwlr_foreign_toplevel_handle_v1_unset_minimized(w->h);
+      w->hidden = 0;
+    }
+    if (front) activate(front);
+  }
+}
+
+/* ---------- eventos de ventanas ---------- */
+static void t_title(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *t) {
+  Win *w = d;
+  free(w->title);
+  w->title = strdup(t);
+}
+static void t_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *id) {
+  Win *w = d;
+  if (w->app_id && !strcmp(w->app_id, id)) return;
+  free(w->app_id); free(w->icon);
+  w->app_id = strdup(id);
+  w->icon = desktop_lookup(id, "Icon");
+  if (!w->icon) w->icon = strdup(id);
+}
+static void t_output(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
+static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *a) {
+  Win *w = d;
+  uint32_t *s;
+  w->max = w->min = w->active = w->full = false;
+  wl_array_for_each(s, a) {
+    if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) w->max = true;
+    if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) w->min = true;
+    if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) w->active = true;
+    if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) w->full = true;
+  }
+  if (w->active && w->app_id) { /* Win+V lo usa para pegar con el atajo correcto */
+    static char *last;
+    if (!last || strcmp(last, w->app_id)) {
+      free(last);
+      last = strdup(w->app_id);
+      char *p = path_join(G.rt, "labwc-active");
+      FILE *f = fopen(p, "we");
+      if (f) { fputs(last, f); fclose(f); }
+      free(p);
+    }
+  }
+}
+static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) { bar_dirty_all(); }
+static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
+  Win *w = d;
+  if (M.open && M.data == w) menu_close();
+  if (drag.w == w) drag.w = NULL;
+  wl_list_remove(&w->link);
+  nwins--;
+  zwlr_foreign_toplevel_handle_v1_destroy(w->h);
+  free(w->title); free(w->app_id); free(w->icon); free(w);
+  bar_dirty_all();
+}
+static void t_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *p) {}
+static const struct zwlr_foreign_toplevel_handle_v1_listener WIN_EV = {t_title, t_app_id, t_output, t_output, t_state, t_done, t_closed, t_parent};
+static void m_toplevel(void *d, struct zwlr_foreign_toplevel_manager_v1 *m, struct zwlr_foreign_toplevel_handle_v1 *h) {
+  Win *w = calloc(1, sizeof *w);
+  w->h = h;
+  wl_list_insert(wins.prev, &w->link);
+  nwins++;
+  zwlr_foreign_toplevel_handle_v1_add_listener(h, &WIN_EV, w);
+}
+static void m_finished(void *d, struct zwlr_foreign_toplevel_manager_v1 *m) {}
+static const struct zwlr_foreign_toplevel_manager_v1_listener FTM_EV = {m_toplevel, m_finished};
+
+/* ---------- lecturas del sistema ---------- */
+static char *first_line(const char *path) {
+  char *s = read_file(path, NULL);
+  if (s) s[strcspn(s, "\n")] = 0;
+  return s;
+}
+void bar_refresh_battery(void) {
+  DIR *d = opendir("/sys/class/power_supply");
+  struct dirent *e;
+  char p[300], s[32] = "";
+  bool low = false, found = false;
+  while (d && !found && (e = readdir(d))) {
+    if (e->d_name[0] == '.') continue;
+    snprintf(p, sizeof p, "/sys/class/power_supply/%s/type", e->d_name);
+    char *t = first_line(p);
+    if (t && !strcmp(t, "Battery")) {
+      snprintf(p, sizeof p, "/sys/class/power_supply/%s/scope", e->d_name);
+      char *scope = first_line(p); /* "Device" = raton o mando, no la bateria del equipo */
+      if (!scope || strcmp(scope, "Device")) {
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/capacity", e->d_name);
+        char *cap = first_line(p);
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/status", e->d_name);
+        char *st = first_line(p);
+        if (cap) {
+          int c = atoi(cap);
+          bool chg = st && (!strcmp(st, "Charging") || !strcmp(st, "Full"));
+          snprintf(s, sizeof s, "%s %d%%", chg ? "Chg" : "Bat", c);
+          low = !chg && c <= 15;
+          found = true;
+        }
+        free(cap); free(st);
+      }
+      free(scope);
+    }
+    free(t);
+  }
+  if (d) closedir(d);
+  if (found != have_bat || low != bat_low || strcmp(s, bat_s)) {
+    have_bat = found; bat_low = low;
+    snprintf(bat_s, sizeof bat_s, "%s", s);
+    bar_dirty_all();
+  }
+}
+void bar_refresh_net(void) {
+  char iface[32] = "", s[32];
+  FILE *f = fopen("/proc/net/route", "re");
+  char line[256];
+  while (f && fgets(line, sizeof line, f)) {
+    char ifn[32];
+    unsigned dest, gw, flags;
+    if (sscanf(line, "%31s %x %x %x", ifn, &dest, &gw, &flags) == 4 && dest == 0 && (flags & 1)) { snprintf(iface, sizeof iface, "%s", ifn); break; }
+  }
+  if (f) fclose(f);
+  if (!*iface) { /* sin ruta IPv4: probar IPv6 */
+    f = fopen("/proc/net/ipv6_route", "re");
+    while (f && fgets(line, sizeof line, f)) {
+      char dst[40], ifn[32];
+      int plen;
+      if (sscanf(line, "%39s %x %*s %*s %*s %*s %*s %*s %*s %31s", dst, &plen, ifn) == 3 && plen == 0 && strcmp(ifn, "lo") &&
+          !strcmp(dst, "00000000000000000000000000000000")) { snprintf(iface, sizeof iface, "%s", ifn); break; }
+    }
+    if (f) fclose(f);
+  }
+  if (!*iface) snprintf(s, sizeof s, "Offline");
+  else {
+    char p[128];
+    snprintf(p, sizeof p, "/sys/class/net/%s/wireless", iface);
+    if (access(p, F_OK)) snprintf(s, sizeof s, "Wired");
+    else {
+      int pct = -1;
+      f = fopen("/proc/net/wireless", "re");
+      while (f && fgets(line, sizeof line, f)) {
+        char *c = strchr(line, ':');
+        if (!c) continue;
+        *c = 0;
+        char *n = line;
+        while (*n == ' ') n++;
+        if (strcmp(n, iface)) continue;
+        float link, level;
+        if (sscanf(c + 1, "%*x %f %f", &link, &level) == 2) pct = level < 0 ? CLAMP((int)((level + 90) * 100 / 45), 0, 100) : CLAMP((int)(link * 100 / 70), 0, 100);
+      }
+      if (f) fclose(f);
+      if (pct >= 0) snprintf(s, sizeof s, "Wifi %d%%", pct); else snprintf(s, sizeof s, "Wifi");
+    }
+  }
+  if (strcmp(s, net_s)) { snprintf(net_s, sizeof net_s, "%s", s); bar_dirty_all(); }
+}
+void bar_set_volume(int pct, int muted) {
+  char s[32];
+  if (pct < 0) snprintf(s, sizeof s, "Vol");
+  else if (muted) snprintf(s, sizeof s, "Muted");
+  else snprintf(s, sizeof s, "Vol %d%%", pct);
+  if (strcmp(s, vol_s)) { snprintf(vol_s, sizeof vol_s, "%s", s); bar_dirty_all(); }
+}
+static void vol_got(const char *out, int st, void *u) {
+  /* wpctl: "Volume: 0.45 [MUTED]"; pactl: "...  45% ..." y "Mute: yes" */
+  const char *v = strstr(out, "Volume: ");
+  if (v && !u) { bar_set_volume((int)(atof(v + 8) * 100 + .5), strstr(out, "MUTED") != NULL); return; }
+  if (!u) { /* sin wpctl: pulseaudio */
+    const char *a[] = {"sh", "-c", "pactl get-sink-volume @DEFAULT_SINK@; pactl get-sink-mute @DEFAULT_SINK@", NULL};
+    capture(a, vol_got, (void *)1);
+    return;
+  }
+  const char *p = strchr(out, '%');
+  if (!p) { bar_set_volume(-1, 0); return; }
+  while (p > out && p[-1] >= '0' && p[-1] <= '9') p--;
+  bar_set_volume(atoi(p), strstr(out, "Mute: yes") != NULL);
+}
+void bar_refresh_volume(void) {
+  /* sin servidor de sonido en marcha no se arranca uno solo para leer el volumen */
+  if (!proc_running("pipewire") && !proc_running("pulseaudio")) { bar_set_volume(-1, 0); return; }
+  const char *a[] = {"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@", NULL};
+  capture(a, vol_got, NULL);
+}
+static void vol_changed(const char *out, int st, void *u) { bar_refresh_volume(); }
+static void volume_step(int dir) {
+  const char *a[] = {"wpctl", "set-volume", "-l", "1", "@DEFAULT_AUDIO_SINK@", dir > 0 ? "5%+" : "5%-", NULL};
+  capture(a, vol_changed, NULL);
+}
+static void brightness_step(int dir) {
+  DIR *d = opendir("/sys/class/backlight");
+  struct dirent *e;
+  while (d && (e = readdir(d))) {
+    if (e->d_name[0] == '.') continue;
+    char p[300];
+    snprintf(p, sizeof p, "/sys/class/backlight/%s/max_brightness", e->d_name);
+    char *m = first_line(p);
+    snprintf(p, sizeof p, "/sys/class/backlight/%s/brightness", e->d_name);
+    char *c = first_line(p);
+    if (m && c) {
+      long max = atol(m), cur = atol(c), step = MAX(1, max * 5 / 100);
+      long v = CLAMP(cur + dir * step, 1, max);
+      sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session",
+                               "SetBrightness", NULL, NULL, "ssu", "backlight", e->d_name, (uint32_t)v);
+    }
+    free(m); free(c);
+    break;
+  }
+  if (d) closedir(d);
+}
+static void refresh_layout(void) {
+  bool second = false;
+  for (int i = 0; i < nleds && !second; i++) {
+    char *v = first_line(led_paths[i]);
+    second = v && atoi(v);
+    free(v);
+  }
+  const char *s = nlayouts > 1 ? layouts[second ? 1 : 0] : "";
+  if (strcmp(s, layout_s)) { snprintf(layout_s, sizeof layout_s, "%s", s); bar_dirty_all(); }
+}
+void bar_tick(void) {
+  static int n;
+  time_t t = time(NULL);
+  char s[64];
+  const char *fmt = S.clock24 ? (S.show_date ? "%H:%M  %d/%m/%Y" : "%H:%M") : (S.show_date ? "%I:%M %p  %d/%m/%Y" : "%I:%M %p");
+  strftime(s, sizeof s, fmt, localtime(&t));
+  if (strcmp(s, clock_s)) { snprintf(clock_s, sizeof clock_s, "%s", s); bar_dirty_all(); }
+  refresh_layout();
+  if (n++ % 60 == 0) { bar_refresh_battery(); bar_refresh_net(); bar_refresh_volume(); }
+}
+
+/* cambios de red (rtnetlink) y de bateria/cargador (uevent): se actualiza al momento */
+static sd_event_source *debounce;
+static int debounced(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(debounce);
+  debounce = NULL;
+  bar_refresh_net();
+  bar_refresh_battery();
+  return 0;
+}
+static int on_netlink(sd_event_source *s, int fd, uint32_t ev, void *u) {
+  char b[8192];
+  bool hit = false;
+  ssize_t k;
+  while ((k = recv(fd, b, sizeof b, MSG_DONTWAIT)) > 0)
+    hit |= !u || memmem(b, k, "SUBSYSTEM=power_supply", 22) != NULL;
+  if (hit && !debounce) debounce = timer_after(700, debounced, NULL);
+  return 0;
+}
+static void watch_netlink(int proto, uint32_t groups, void *tag) {
+  int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, proto);
+  struct sockaddr_nl a = {.nl_family = AF_NETLINK, .nl_groups = groups};
+  if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a)) { if (fd >= 0) close(fd); return; }
+  sd_event_add_io(G.ev, NULL, fd, EPOLLIN, on_netlink, tag);
+}
+
+void tasks_init(void) {
+  wl_list_init(&wins);
+  if (G.ftm) zwlr_foreign_toplevel_manager_v1_add_listener(G.ftm, &FTM_EV, NULL);
+  const char *l = getenv("XKB_DEFAULT_LAYOUT");
+  char *ls = strdup(l && *l ? l : "us"), *save, *t;
+  for (t = strtok_r(ls, ",", &save); t && nlayouts < 4; t = strtok_r(NULL, ",", &save)) {
+    char *u = strndup(t, 2);
+    for (char *q = u; *q; q++) *q = *q >= 'a' && *q <= 'z' ? *q - 32 : *q;
+    layouts[nlayouts++] = u;
+  }
+  free(ls);
+  DIR *d = opendir("/sys/class/leds");
+  struct dirent *e;
+  while (d && (e = readdir(d)) && nleds < 8)
+    if (strstr(e->d_name, "::scrolllock")) {
+      char p[300];
+      snprintf(p, sizeof p, "/sys/class/leds/%s/brightness", e->d_name);
+      led_paths[nleds++] = strdup(p);
+    }
+  if (d) closedir(d);
+  watch_netlink(NETLINK_ROUTE, RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE, NULL);
+  watch_netlink(NETLINK_KOBJECT_UEVENT, 1, (void *)1);
+}
+
+
+/* ---------- dibujo de la barra ---------- */
+static void hit_add(BarData *b, int x, int w, int kind, int idx) {
+  if (b->n < 96) b->hit[b->n++] = (Hit){x, w, kind, idx};
+}
+static bool hot(BarData *b, int kind, int idx) { return b->hk == kind && b->hi == idx; }
+static int text_mod(Ctx *c, BarData *b, int right, int pad, const char *s, int kind, uint32_t bg) {
+  int w = text_width(c, F_NORMAL, s) + 2 * pad, x = right - w;
+  if (bg) fill(c, x, 0, w, BAR_H, bg);
+  else if (hot(b, kind, 0) && kind != K_CLOCK && kind != K_LAYOUT) fill(c, x, 0, w, BAR_H, C_HOVER);
+  text_draw(c, F_NORMAL, x + pad, 0, BAR_H, 0, C_FG, s);
+  hit_add(b, x, w, kind, 0);
+  return x - 4;
+}
+static int icon_mod(Ctx *c, BarData *b, int right, int pad, const char *icon, int kind, bool line) {
+  int w = 16 + 2 * pad, x = right - w;
+  if (hot(b, kind, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
+  if (line) fill(c, x, 0, 1, BAR_H, C_BORDER);
+  pixman_image_t *img = icon_get(icon, 16 * c->s, NULL);
+  if (img) icon_draw(c, img, x + pad, (BAR_H - 16) / 2, 16);
+  else text_draw(c, F_NORMAL, x + 4, 0, BAR_H, w - 8, C_FG, kind == K_NOTIF ? "!" : "▯");
+  hit_add(b, x, w, kind, 0);
+  return x - 4;
+}
+static void bar_paint(Surf *f, Ctx *c) {
+  BarData *b = f->data;
+  b->n = 0;
+  fill(c, 0, 0, f->w, f->h, C_BG);
+  /* derecha, de fuera hacia dentro */
+  int r = f->w;
+  if (S.show_desk) r = icon_mod(c, b, r, 12, "user-desktop-symbolic", K_DESK, true) + 4;
+  r = icon_mod(c, b, r, 10, "preferences-system-notifications-symbolic", K_NOTIF, false);
+  if (S.show_power) r = text_mod(c, b, r, 9, "Power", K_POWER, 0);
+  r = text_mod(c, b, r, 9, clock_s, K_CLOCK, 0);
+  if (have_bat) r = text_mod(c, b, r, 9, bat_s, K_BAT, bat_low ? C_RED : 0);
+  if (*layout_s && S.show_layout) r = text_mod(c, b, r, 9, layout_s, K_LAYOUT, 0);
+  r = text_mod(c, b, r, 9, vol_s, K_VOL, 0);
+  if (S.show_bt) r = text_mod(c, b, r, 9, "BT", K_BT, 0);
+  r = text_mod(c, b, r, 9, net_s, K_NET, 0);
+  if (mount_count()) r = icon_mod(c, b, r, 10, "drive-removable-media-symbolic", K_DRIVES, false);
+  int nt = tray_count();
+  if (nt) {
+    int w = tray_width(), x = r - w;
+    tray_paint(c, x, BAR_H);
+    for (int i = 0; i < nt; i++) hit_add(b, x + 9 + i * 26 - 4, 26, K_TRAY, i);
+    r = x - 4;
+  }
+  /* izquierda: Inicio y ventanas */
+  int sw = text_width(c, F_NORMAL, "Start") + 32;
+  fill(c, 0, 0, sw, BAR_H, hot(b, K_START, 0) ? C_ACCENT_HI : C_ACCENT);
+  text_draw(c, F_NORMAL, 16, 0, BAR_H, 0, C_WHITE, "Start");
+  hit_add(b, 0, sw, K_START, 0);
+  int x = sw + 4, avail = r - x;
+  if (nwins) {
+    int w = CLAMP(avail / nwins - 4, 38, 190), i = 0;
+    Win *win;
+    wl_list_for_each(win, &wins, link) {
+      if (x + w > r) break;
+      fill(c, x, 0, w, BAR_H, win->active ? C_ACTIVE : hot(b, K_TASK, i) || win == drag.w ? C_HOVER : C_BTN);
+      fill(c, x, BAR_H - 2, w, 2, win->active ? C_ACCENT : C_BTN_LINE);
+      pixman_image_t *ic = icon_get(win->icon, 20 * c->s, NULL);
+      if (!ic) ic = icon_get("application-x-executable", 20 * c->s, NULL);
+      int ix = w >= 70 ? x + 8 : x + (w - 20) / 2;
+      icon_draw(c, ic, ix, (BAR_H - 20) / 2, 20);
+      if (w >= 70) text_draw(c, F_NORMAL, x + 36, 0, BAR_H - 2, w - 44, C_FG, win->title ? win->title : "");
+      hit_add(b, x, w, K_TASK, i);
+      x += w + 4;
+      i++;
+    }
+  }
+}
+static Hit *hit_at(BarData *b, int x) {
+  for (int i = 0; i < b->n; i++) if (x >= b->hit[i].x && x < b->hit[i].x + b->hit[i].w) return &b->hit[i];
+  return NULL;
+}
+static Win *win_at(int idx);
+static void bar_motion(Surf *f, int x, int y) {
+  BarData *b = f->data;
+  if (drag.w) {
+    if (!drag.moved && abs(x - drag.x0) < 8) return;
+    drag.moved = true;
+    Hit *t = hit_at(b, x);
+    Win *o = t && t->kind == K_TASK ? win_at(t->idx) : NULL;
+    if (o && o != drag.w) { /* ocupar el lugar del boton que esta debajo */
+      bool right = false;
+      Win *w;
+      wl_list_for_each(w, &wins, link) { if (w == drag.w) { right = true; break; } if (w == o) break; }
+      wl_list_remove(&drag.w->link);
+      if (right) wl_list_insert(&o->link, &drag.w->link); /* venia de la izquierda: va detras */
+      else wl_list_insert(o->link.prev, &drag.w->link);
+      bar_dirty_all();
+    }
+    return;
+  }
+  Hit *h = hit_at(b, x);
+  int k = h ? h->kind : K_NONE, i = h ? h->idx : 0;
+  if (k != b->hk || i != b->hi) { b->hk = k; b->hi = i; surf_dirty(f); }
+}
+static void bar_leave(Surf *f) {
+  BarData *b = f->data;
+  if (b->hk) { b->hk = K_NONE; surf_dirty(f); }
+}
+static Win *win_at(int idx) {
+  Win *w;
+  int i = 0;
+  wl_list_for_each(w, &wins, link) if (i++ == idx) return w;
+  return NULL;
+}
+#define BTN_LEFT 0x110
+#define BTN_RIGHT 0x111
+#define BTN_MIDDLE 0x112
+static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
+  BarData *b = f->data;
+  Hit *h = hit_at(b, x);
+  if (!h) return;
+  bool left = button == BTN_LEFT;
+  switch (h->kind) {
+  case K_START: if (left) panel("menu"); break;
+  case K_TASK: {
+    Win *w = win_at(h->idx);
+    if (!w) break;
+    if (left) { drag.w = w; drag.x0 = x; drag.moved = false; }
+    else if (button == BTN_MIDDLE) zwlr_foreign_toplevel_handle_v1_close(w->h);
+    else if (button == BTN_RIGHT) task_menu(f, w, h->x, h->w);
+    break;
+  }
+  case K_TRAY: tray_press(f, h->x, h->idx, button); break;
+  case K_DRIVES: mount_menu(f, h->x, h->w); break;
+  case K_NET: if (left) panel("wifi"); break;
+  case K_BT: if (left) panel("bt"); break;
+  case K_VOL: if (left) panel("vol"); break;
+  case K_BAT: if (left) panel("bat"); break;
+  case K_POWER: if (left) panel("power"); break;
+  case K_NOTIF: if (left) panel("notif"); break;
+  case K_DESK: if (left) show_desktop(); break;
+  }
+}
+static void bar_release(Surf *f, int x, int y, uint32_t button) {
+  Win *w = drag.w;
+  bool moved = drag.moved;
+  drag.w = NULL;
+  if (!w || button != BTN_LEFT) return;
+  if (moved) { bar_dirty_all(); return; }
+  if (w->active && !w->min) zwlr_foreign_toplevel_handle_v1_set_minimized(w->h);
+  else activate(w);
+}
+static void bar_scroll(Surf *f, int x, int y, int dir) {
+  Hit *h = hit_at(f->data, x);
+  if (!h) return;
+  if (h->kind == K_VOL) volume_step(-dir);
+  else if (h->kind == K_BAT) brightness_step(-dir);
+  else if (h->kind == K_TRAY) tray_scroll(h->idx, dir);
+}
+static void bar_closed(Surf *f) { surf_destroy(f); }
+
+void bar_create(Output *o) {
+  Surf *f = &o->bar;
+  f->paint = bar_paint;
+  f->motion = bar_motion;
+  f->leave = bar_leave;
+  f->press = bar_press;
+  f->release = bar_release;
+  f->scroll = bar_scroll;
+  f->closed = bar_closed;
+  f->data = calloc(1, sizeof(BarData));
+  surf_layer(f, o, ZWLR_LAYER_SHELL_V1_LAYER_TOP,
+             (S.bar_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM) | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT,
+             0, BAR_H, BAR_H, "panel");
+  o->bar_up = false;
+  set_layer();
+}
+void bars_rebuild(void) {
+  menu_close();
+  drag.w = NULL;
+  Output *o;
+  wl_list_for_each(o, &G.outputs, link) if (o->bar.s) { bar_destroy(o); bar_create(o); }
+}
+void bar_destroy(Output *o) {
+  if (M.open && M.surf.out == o) menu_close();
+  surf_destroy(&o->bar);
+  free(o->bar.data);
+  o->bar.data = NULL;
+}

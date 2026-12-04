@@ -1,0 +1,20 @@
+[Default Applications]
+inode/directory=pcmanfm.desktop;pcmanfm-qt.desktop;
+text/plain=l3afpad.desktop;featherpad.desktop;
+application/pdf=org.pwmt.zathura.desktop
+image/png=swayimg.desktop;imv.desktop;
+image/jpeg=swayimg.desktop;imv.desktop;
+image/gif=swayimg.desktop;imv.desktop;
+image/webp=swayimg.desktop;imv.desktop;
+image/bmp=swayimg.desktop;imv.desktop;
+image/tiff=swayimg.desktop;imv.desktop;
+video/mp4=mpv.desktop
+video/x-matroska=mpv.desktop
+video/webm=mpv.desktop
+video/quicktime=mpv.desktop
+video/x-msvideo=mpv.desktop
+audio/mpeg=mpv.desktop
+audio/flac=mpv.desktop
+audio/ogg=mpv.desktop
+audio/mp4=mpv.desktop
+audio/x-wav=mpv.desktop

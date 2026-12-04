@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Appearance, taskbar, keyboard, power and more
+Exec=@CFG@/bin/labwc-settings
+Icon=preferences-system
+Categories=Settings;
+OnlyShowIn=labwc;
+StartupWMClass=labwc-settings

@@ -1,0 +1,216 @@
+/* labwc-shell: barra, lista de ventanas, bandeja, notificaciones, fondo, automontaje,
+ * bloqueo por inactividad y portapapeles en un solo proceso sin GTK.
+ * Dibuja con pixman + fcft (lo mismo que foot y fuzzel) y usa sd-bus/sd-event de systemd. */
+#pragma once
+#define _GNU_SOURCE
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pixman.h>
+#include <fcft/fcft.h>
+#include <wayland-client.h>
+#include <systemd/sd-bus.h>
+#include <systemd/sd-event.h>
+#include "wlr-layer-shell.h"
+#include "xdg-shell.h"
+#include "wlr-foreign-toplevel.h"
+#include "viewporter.h"
+#include "ext-idle-notify.h"
+#include "ext-data-control.h"
+#include "cursor-shape.h"
+
+#define BAR_H S.bar_h
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define CLAMP(v, a, b) MIN(MAX(v, a), b)
+
+/* colores (ARGB) iguales a los del estilo anterior */
+#define C_BG 0xff1f2228
+#define C_FG 0xffe6e6e6
+#define C_DIM 0xff70757f
+#define C_ACCENT S.accent
+#define C_ACCENT_HI S.accent_hi
+#define C_BTN 0xff2a2e37
+#define C_BTN_LINE 0xff4a4f5b
+#define C_HOVER 0xff353a45
+#define C_ACTIVE 0xff3d424f
+#define C_MENU 0xff2b2e36
+#define C_BORDER 0xff3a3f4b
+#define C_RED 0xffe81123
+#define C_WHITE 0xffffffff
+
+/* ~/.config/labwc/settings.ini (lo escribe labwc-settings) */
+struct Settings {
+  uint32_t accent, accent_hi;
+  int bar_h, font_px;
+  bool bar_top, clock24, show_date, show_bt, show_layout, show_power, show_desk;
+  int lock_min, suspend_min;
+  int notif_timeout; /* segundos */
+  bool notif_top;
+  int clip_max;
+  bool clip_keep;
+  char icon_theme[64];
+};
+extern struct Settings S;
+void settings_load(void);
+
+typedef struct Output Output;
+typedef struct Surf Surf;
+
+typedef struct Buf {
+  struct wl_buffer *b;
+  void *data;
+  size_t size;
+  int w, h;
+  bool busy;
+  pixman_image_t *img;
+} Buf;
+
+/* pintar recibe coordenadas logicas; las funciones de dibujo multiplican por la escala */
+typedef struct Ctx {
+  pixman_image_t *img;
+  int s;
+} Ctx;
+
+struct Surf {
+  struct wl_list link;
+  struct wl_surface *s;
+  struct zwlr_layer_surface_v1 *ls;
+  struct xdg_surface *xs;
+  struct xdg_popup *xp;
+  int w, h, scale;
+  bool configured, dirty, opaque;
+  Buf buf[2];
+  Output *out;
+  void *data;
+  void (*paint)(Surf *, Ctx *);
+  void (*press)(Surf *, int x, int y, uint32_t button, uint32_t serial);
+  void (*release)(Surf *, int x, int y, uint32_t button);
+  void (*motion)(Surf *, int x, int y);
+  void (*leave)(Surf *);
+  void (*scroll)(Surf *, int x, int y, int dir);
+  void (*closed)(Surf *); /* el compositor la cerro (popup_done) */
+  void (*on_configure)(Surf *); /* superficies que se dibujan por su cuenta (fondo) */
+};
+
+struct Output {
+  struct wl_list link;
+  struct wl_output *wl;
+  uint32_t name;
+  int scale;
+  Surf bar, wall;
+  bool bar_up;
+};
+
+struct G {
+  struct wl_display *dpy;
+  struct wl_registry *reg;
+  struct wl_compositor *comp;
+  struct wl_shm *shm;
+  struct zwlr_layer_shell_v1 *layer;
+  struct xdg_wm_base *wm;
+  struct wp_viewporter *vp;
+  struct zwlr_foreign_toplevel_manager_v1 *ftm;
+  struct wl_seat *seat;
+  struct wl_pointer *pointer;
+  struct wp_cursor_shape_manager_v1 *cursor;
+  struct wp_cursor_shape_device_v1 *cursor_dev;
+  struct ext_idle_notifier_v1 *idle;
+  struct ext_data_control_manager_v1 *dctl;
+  struct wl_list outputs; /* Output */
+  struct wl_list surfs;   /* Surf con contenido */
+  sd_event *ev;
+  sd_bus *user, *sys;
+  char *rt, *cfg, *home;
+  Surf *focus; /* superficie bajo el puntero */
+  int px, py;
+  uint32_t serial;
+};
+extern struct G G;
+
+/* main.c */
+void surf_init(Surf *f);
+void surf_layer(Surf *f, Output *o, uint32_t layer, uint32_t anchor, int w, int h, int zone, const char *ns);
+void surf_popup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h, bool up);
+void surf_resize(Surf *f, int w, int h);
+void surf_destroy(Surf *f);
+void surf_dirty(Surf *f);
+void bar_dirty_all(void);
+pid_t spawn(const char *const argv[], int in_fd);
+pid_t spawn_sh(const char *cmd);
+pid_t spawn_out(const char *const argv[], int out_fd);
+void wait_child(pid_t pid, void (*fn)(int status, void *data), void *data);
+typedef void (*CaptureFn)(const char *out, int status, void *data);
+void capture(const char *const argv[], CaptureFn fn, void *data);
+bool proc_running(const char *comm);
+char *read_file(const char *path, size_t *len);
+char *path_join(const char *a, const char *b);
+void panel(const char *what);
+sd_event_source *timer_after(uint64_t ms, sd_event_time_handler_t fn, void *data);
+
+/* draw.c */
+void draw_init(void);
+void fill(Ctx *c, int x, int y, int w, int h, uint32_t argb);
+void fill_round(Ctx *c, int x, int y, int w, int h, int r, uint32_t argb);
+typedef enum { F_NORMAL, F_BOLD } FontKind; /* la negrita se simula: una fuente menos en memoria */
+void fonts_reset(void);
+void icons_reset(void);
+int text_width(Ctx *c, FontKind k, const char *s);
+int text_draw(Ctx *c, FontKind k, int x, int y, int h, int maxw, uint32_t argb, const char *s);
+int font_line(Ctx *c, FontKind k);
+int text_wrap(Ctx *c, FontKind k, const char *s, int maxw, char **lines, int max);
+pixman_image_t *icon_get(const char *name, int px, const char *theme_path);
+pixman_image_t *icon_from_argb(int w, int h, const uint8_t *data, bool big_endian_argb, int px);
+pixman_image_t *icon_load_file(const char *path, int px);
+void icon_draw(Ctx *c, pixman_image_t *img, int x, int y, int size);
+bool image_cover(const char *path, pixman_image_t *dst);
+char *desktop_lookup(const char *app_id, const char *key);
+
+/* bar.c */
+void bar_create(Output *o);
+void bar_destroy(Output *o);
+void bar_tick(void);
+void bar_set_volume(int pct, int muted);
+void bar_refresh_volume(void);
+void bar_refresh_net(void);
+void bar_refresh_battery(void);
+void bar_flag_changed(void);
+void bars_rebuild(void);
+void tasks_init(void);
+bool any_menu_open(void);
+typedef struct MItem {
+  char *label;
+  int id;
+  bool enabled, sep, toggle, checked, header;
+  int indent;
+} MItem;
+typedef void (*MenuFn)(int id, void *data);
+void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *));
+void menu_close(void);
+
+/* tray.c */
+void tray_init(void);
+int tray_count(void);
+int tray_width(void);
+void tray_paint(Ctx *c, int x, int h);
+void tray_press(Surf *bar, int x, int idx, uint32_t button);
+void tray_scroll(int idx, int dir);
+
+/* notify.c */
+void notify_init(void);
+void notify_local(const char *icon, const char *summary, const char *body);
+void notify_settings_changed(void);
+
+/* mount.c */
+void mount_init(void);
+int mount_count(void);
+void mount_menu(Surf *bar, int ax, int aw);
+
+/* misc.c */
+void wall_create(Output *o);
+void wall_reload(void);
+void idle_init(void);
+void clip_init(void);
+void idle_reload(void);

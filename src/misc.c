@@ -1,0 +1,294 @@
+/* Fondo de pantalla, bloqueo/suspension por inactividad y guardado del portapapeles */
+#include "shell.h"
+#include <fcntl.h>
+#include <malloc.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+/* ---------- fondo ----------
+ * Color: buffer de 1x1 estirado (casi 0 memoria). Imagen: se decodifica, se escala y el
+ * buffer se libera en cuanto el compositor lo suelta. Los clics pasan a labwc (menu.xml). */
+typedef struct { void *data; size_t size; } Shm;
+static void released(void *p, struct wl_buffer *b) {
+  Shm *s = p;
+  munmap(s->data, s->size);
+  free(s);
+  wl_buffer_destroy(b);
+}
+static const struct wl_buffer_listener REL = {released};
+static struct wl_buffer *one_shot(int w, int h, uint32_t **px) {
+  size_t size = (size_t)w * h * 4;
+  int fd = memfd_create("wallpaper", MFD_CLOEXEC);
+  if (fd < 0 || ftruncate(fd, size) < 0) { if (fd >= 0) close(fd); return NULL; }
+  void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (data == MAP_FAILED) { close(fd); return NULL; }
+  struct wl_shm_pool *pool = wl_shm_create_pool(G.shm, fd, size);
+  struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
+  wl_shm_pool_destroy(pool);
+  close(fd);
+  Shm *s = malloc(sizeof *s);
+  s->data = data; s->size = size;
+  wl_buffer_add_listener(b, &REL, s);
+  *px = data;
+  return b;
+}
+static uint32_t parse_color(const char *s) {
+  unsigned v;
+  if (s && *s == '#' && strlen(s) >= 7 && sscanf(s + 1, "%6x", &v) == 1) return v;
+  return 0x24344d;
+}
+static void wall_draw(Surf *f) {
+  if (!f->configured || !f->w || !f->h) return;
+  char *p = path_join(G.cfg, "wallpaper"), *s = read_file(p, NULL);
+  free(p);
+  if (s) { char *e = s + strlen(s); while (e > s && (e[-1] == '\n' || e[-1] == ' ' || e[-1] == '\r')) *--e = 0; }
+  int sc = f->out ? f->out->scale : 1, W = f->w * sc, H = f->h * sc;
+  uint32_t *px;
+  struct wl_buffer *b = NULL;
+  if (s && *s && *s != '#' && (b = one_shot(W, H, &px))) {
+    pixman_image_t *dst = pixman_image_create_bits(PIXMAN_x8r8g8b8, W, H, px, W * 4);
+    bool ok = image_cover(s, dst);
+    pixman_image_unref(dst);
+    if (!ok) { released(wl_buffer_get_user_data(b), b); b = NULL; }
+  }
+  if (!b && (b = one_shot(1, 1, &px))) *px = parse_color(s);
+  free(s);
+  malloc_trim(0); /* devolver la memoria de decodificar la imagen */
+  if (!b) return;
+  if (f->data) wp_viewport_set_destination(f->data, f->w, f->h);
+  wl_surface_attach(f->s, b, 0, 0);
+  wl_surface_damage_buffer(f->s, 0, 0, INT32_MAX, INT32_MAX);
+  wl_surface_commit(f->s);
+}
+void wall_create(Output *o) {
+  Surf *f = &o->wall;
+  f->on_configure = wall_draw;
+  surf_layer(f, o, ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, 15, 0, 0, -1, "wallpaper");
+  struct wl_region *none = wl_compositor_create_region(G.comp);
+  wl_surface_set_input_region(f->s, none); /* los clics llegan a labwc */
+  wl_region_destroy(none);
+  if (G.vp) f->data = wp_viewporter_get_viewport(G.vp, f->s);
+  wl_surface_commit(f->s);
+}
+void wall_reload(void) {
+  Output *o;
+  wl_list_for_each(o, &G.outputs, link) if (o->wall.configured) wall_draw(&o->wall);
+}
+
+/* ---------- inactividad: bloquear a los 10 min, suspender a los 30 ----------
+ * Los videos lo impiden (idle-inhibit). Antes de suspender se bloquea siempre. */
+static const char *const LOCK[] = {"swaylock", "-f", "-c", "1f2228", NULL};
+static int sleep_fd = -1;
+static void lock(void) {
+  if (!proc_running("swaylock")) spawn(LOCK, -1);
+}
+static void idled(void *d, struct ext_idle_notification_v1 *n) {
+  if (d) sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Suspend",
+                                  NULL, NULL, "b", 0);
+  else lock();
+}
+static void resumed(void *d, struct ext_idle_notification_v1 *n) {}
+static const struct ext_idle_notification_v1_listener IDLE_EV = {idled, resumed};
+
+static void take_inhibitor(void) {
+  if (sleep_fd >= 0 || !G.sys) return;
+  sd_bus_message *r = NULL;
+  int fd;
+  if (sd_bus_call_method(G.sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Inhibit", NULL, &r, "ssss",
+                         "sleep", "labwc", "Lock the screen before sleep", "delay") >= 0 &&
+      sd_bus_message_read(r, "h", &fd) > 0)
+    sleep_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  sd_bus_message_unref(r);
+}
+static void release_inhibitor(void) {
+  if (sleep_fd >= 0) close(sleep_fd);
+  sleep_fd = -1;
+}
+static void locked(int st, void *u) { release_inhibitor(); } /* swaylock -f sale cuando ya bloqueo */
+static int lock_timeout(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  release_inhibitor();
+  return 0;
+}
+static int prepare_sleep(sd_bus_message *m, void *u, sd_bus_error *e) {
+  int start = 0;
+  sd_bus_message_read(m, "b", &start);
+  if (!start) { take_inhibitor(); return 0; }
+  if (proc_running("swaylock")) { release_inhibitor(); return 0; }
+  wait_child(spawn(LOCK, -1), locked, NULL);
+  timer_after(3000, lock_timeout, NULL);
+  return 0;
+}
+static int lock_signal(sd_bus_message *m, void *u, sd_bus_error *e) {
+  lock();
+  return 0;
+}
+static struct ext_idle_notification_v1 *idle_lock, *idle_sleep;
+void idle_reload(void) { /* minutos de ajustes; 0 = nunca */
+  if (idle_lock) ext_idle_notification_v1_destroy(idle_lock);
+  if (idle_sleep) ext_idle_notification_v1_destroy(idle_sleep);
+  idle_lock = idle_sleep = NULL;
+  if (!G.idle || !G.seat) return;
+  if (S.lock_min) {
+    idle_lock = ext_idle_notifier_v1_get_idle_notification(G.idle, S.lock_min * 60000, G.seat);
+    ext_idle_notification_v1_add_listener(idle_lock, &IDLE_EV, NULL);
+  }
+  if (S.suspend_min) {
+    idle_sleep = ext_idle_notifier_v1_get_idle_notification(G.idle, S.suspend_min * 60000, G.seat);
+    ext_idle_notification_v1_add_listener(idle_sleep, &IDLE_EV, (void *)1);
+  }
+}
+void idle_init(void) {
+  idle_reload();
+  if (!G.sys) return;
+  take_inhibitor();
+  sd_bus_match_signal(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
+                      prepare_sleep, NULL);
+  /* "loginctl lock-session" */
+  sd_bus_message *r = NULL;
+  const char *path = NULL, *sid = getenv("XDG_SESSION_ID");
+  int ok = sid ? sd_bus_call_method(G.sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "GetSession", NULL,
+                                    &r, "s", sid)
+               : sd_bus_call_method(G.sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "GetSessionByPID",
+                                    NULL, &r, "u", (uint32_t)getpid());
+  if (ok >= 0 && sd_bus_message_read(r, "o", &path) > 0)
+    sd_bus_match_signal(G.sys, NULL, "org.freedesktop.login1", path, "org.freedesktop.login1.Session", "Lock", lock_signal, NULL);
+  sd_bus_message_unref(r);
+}
+
+/* ---------- portapapeles: cada copia se guarda con cliphist (Win+V) ---------- */
+typedef struct { struct ext_data_control_offer_v1 *o; char *mime[48]; int n; } Offer;
+static struct ext_data_control_device_v1 *dev;
+static char *cliphist;
+/* Como en Windows, lo copiado sigue disponible aunque se cierre la app de donde vino.
+ * - Solo se actua si el portapapeles queda VACIO un rato (las apps lo vacian un instante al copiar).
+ * - Se ofrece exactamente la ultima entrada guardada (su id de cliphist) y con su tipo real:
+ *   un texto nunca se pega como imagen ni al reves. No se guarda nada en memoria. */
+#define MARK "application/x-labwc-shell-restore" /* reconoce nuestra propia oferta */
+static char last_id[24], last_type[64]; /* "text" o "image/png", "image/jpeg"... */
+static struct ext_data_control_source_v1 *own;
+static sd_event_source *restore_timer;
+static unsigned store_seq;
+static const char *const TEXT[] = {"text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT", NULL};
+static void src_send(void *d, struct ext_data_control_source_v1 *src, const char *mime, int fd) {
+  bool want_img = !strncmp(mime, "image/", 6), is_img = !strncmp(last_type, "image/", 6);
+  if (*last_id && want_img == is_img) {
+    const char *v[] = {cliphist, "decode", last_id, NULL};
+    spawn_out(v, fd);
+  }
+  close(fd);
+}
+static void src_cancelled(void *d, struct ext_data_control_source_v1 *src) {
+  ext_data_control_source_v1_destroy(src);
+  if (own == src) own = NULL;
+}
+static const struct ext_data_control_source_v1_listener SRC_EV = {src_send, src_cancelled};
+static void restore(void) {
+  if (!*last_id || own || !G.dctl || !dev) return;
+  own = ext_data_control_manager_v1_create_data_source(G.dctl);
+  ext_data_control_source_v1_add_listener(own, &SRC_EV, NULL);
+  if (!strncmp(last_type, "image/", 6)) ext_data_control_source_v1_offer(own, last_type);
+  else for (int i = 0; TEXT[i]; i++) ext_data_control_source_v1_offer(own, TEXT[i]);
+  ext_data_control_source_v1_offer(own, MARK);
+  ext_data_control_device_v1_set_selection(dev, own);
+}
+static Offer *current;
+static int restore_later(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(restore_timer);
+  restore_timer = NULL;
+  if (!current) restore(); /* sigue vacio: la app que copio se cerro */
+  return 0;
+}
+/* despues de guardar: recordar que entrada es y de que tipo, desde cliphist mismo */
+static void got_head(const char *out, int st, void *u) {
+  if ((uintptr_t)u != store_seq) return; /* ya hubo otra copia despues */
+  const char *tab = strchr(out, '\t');
+  if (!tab || tab - out >= (long)sizeof last_id) return;
+  memcpy(last_id, out, tab - out);
+  last_id[tab - out] = 0;
+  const char *bin = strstr(tab, "[[ binary data ");
+  if (bin) { /* "[[ binary data 6 KiB png 800x40 ]]" */
+    char fmt[16] = "png";
+    sscanf(bin, "[[ binary data %*s %*s %15s", fmt);
+    snprintf(last_type, sizeof last_type, "image/%s", !strcmp(fmt, "jpg") ? "jpeg" : fmt);
+  } else snprintf(last_type, sizeof last_type, "text");
+}
+static void stored(int status, void *u) {
+  const char *v[] = {"/bin/sh", "-c", "cliphist list | head -n 1", NULL};
+  capture(v, got_head, u);
+}
+
+static void offer_free(Offer *f) {
+  if (!f) return;
+  for (int i = 0; i < f->n; i++) free(f->mime[i]);
+  ext_data_control_offer_v1_destroy(f->o);
+  free(f);
+}
+static void o_offer(void *d, struct ext_data_control_offer_v1 *o, const char *mime) {
+  Offer *f = d;
+  if (f->n < 48) f->mime[f->n++] = strdup(mime);
+}
+static const struct ext_data_control_offer_v1_listener OFFER_EV = {o_offer};
+static void d_offer(void *d, struct ext_data_control_device_v1 *dv, struct ext_data_control_offer_v1 *o) {
+  Offer *f = calloc(1, sizeof *f);
+  f->o = o;
+  ext_data_control_offer_v1_add_listener(o, &OFFER_EV, f);
+}
+static bool has(Offer *f, const char *m) {
+  for (int i = 0; i < f->n; i++) if (!strcmp(f->mime[i], m)) return true;
+  return false;
+}
+static const char *pick(Offer *f) {
+  if (has(f, "x-kde-passwordManagerHint")) return NULL; /* contrasenas: no se guardan */
+  for (int t = 0; TEXT[t]; t++) if (has(f, TEXT[t])) return TEXT[t];
+  for (int i = 0; i < f->n; i++) if (!strcmp(f->mime[i], "image/png")) return f->mime[i];
+  for (int i = 0; i < f->n; i++) if (!strncmp(f->mime[i], "image/", 6)) return f->mime[i];
+  return NULL;
+}
+static void d_selection(void *d, struct ext_data_control_device_v1 *dv, struct ext_data_control_offer_v1 *o) {
+  Offer *f = o ? ext_data_control_offer_v1_get_user_data(o) : NULL;
+  offer_free(current);
+  current = f;
+  if (!f) { /* vacio: esperar; si una app pone algo enseguida, no se toca nada */
+    if (!restore_timer && *last_id && !own) restore_timer = timer_after(1500, restore_later, NULL);
+    return;
+  }
+  if (restore_timer) { sd_event_source_disable_unref(restore_timer); restore_timer = NULL; }
+  if (has(f, MARK)) return; /* nuestra propia copia: ya esta en el historial */
+  const char *mime = pick(f);
+  if (!mime) { *last_id = 0; return; } /* contrasena u otra cosa: no ofrecer nada viejo en su lugar */
+  int p[2];
+  if (pipe2(p, O_CLOEXEC)) return;
+  ext_data_control_offer_v1_receive(o, mime, p[1]);
+  wl_display_flush(G.dpy);
+  close(p[1]);
+  char max[16];
+  snprintf(max, sizeof max, "%d", S.clip_max);
+  const char *v[] = {cliphist, "-max-items", max, "-max-dedupe-search", "25", "store", NULL};
+  *last_id = 0;
+  wait_child(spawn(v, p[0]), stored, (void *)(uintptr_t)++store_seq); /* cliphist lee directo de la app */
+  close(p[0]);
+}
+static void d_finished(void *d, struct ext_data_control_device_v1 *dv) {
+  ext_data_control_device_v1_destroy(dv);
+  dev = NULL;
+}
+static void d_primary(void *d, struct ext_data_control_device_v1 *dv, struct ext_data_control_offer_v1 *o) {
+  if (o) offer_free(ext_data_control_offer_v1_get_user_data(o));
+}
+static const struct ext_data_control_device_v1_listener DEV_EV = {d_offer, d_selection, d_finished, d_primary};
+static char *which(const char *name) {
+  const char *path = getenv("PATH");
+  char *dirs = strdup(path ? path : "/usr/bin"), *save, *t, *r = NULL;
+  for (t = strtok_r(dirs, ":", &save); t && !r; t = strtok_r(NULL, ":", &save)) {
+    char *f = path_join(t, name);
+    if (!access(f, X_OK)) r = f; else free(f);
+  }
+  free(dirs);
+  return r;
+}
+void clip_init(void) {
+  if (!G.dctl || !G.seat || !(cliphist = which("cliphist"))) return;
+  dev = ext_data_control_manager_v1_get_data_device(G.dctl, G.seat);
+  ext_data_control_device_v1_add_listener(dev, &DEV_EV, NULL);
+}

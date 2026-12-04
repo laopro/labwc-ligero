@@ -1,0 +1,75 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core><gap>0</gap></core>
+  <theme>
+    <name>Win</name>
+    <cornerRadius>0</cornerRadius>
+    <dropShadows>no</dropShadows>
+    <font><name>Noto Sans</name><size>10</size></font>
+  </theme>
+  <desktops number="2"/>
+  <keyboard>
+    <default/>
+    <keybind key="Super_L" onRelease="yes"><action name="Execute" command="@CFG@/panel menu"/></keybind>
+    <!-- Alt+F4: cierra la ventana activa; en el escritorio abre el menu de apagar en el centro, como Windows -->
+    <keybind key="A-F4"><action name="ForEach"><query focused="yes"/><then><action name="Close"/></then><none><action name="Execute" command="@CFG@/panel shutdown"/></none></action></keybind>
+    <keybind key="W-e"><action name="Execute" command="@CFG@/files"/></keybind>
+    <keybind key="W-t"><action name="Execute" command="foot"/></keybind>
+    <keybind key="C-A-t"><action name="Execute" command="foot"/></keybind>
+    <keybind key="C-S-Escape"><action name="Execute" command="foot -e btop"/></keybind>
+    <keybind key="W-l"><action name="Execute" command="swaylock -f -c 1f2228"/></keybind>
+    <keybind key="Print"><action name="Execute" command="@CFG@/shot.sh full"/></keybind>
+    <keybind key="W-S-s"><action name="Execute" command="@CFG@/shot.sh area"/></keybind>
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute" command="@CFG@/osd vol up"/></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute" command="@CFG@/osd vol down"/></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute" command="@CFG@/osd vol mute"/></keybind>
+    <keybind key="XF86AudioMicMute"><action name="Execute" command="@CFG@/osd mic"/></keybind>
+    <keybind key="XF86MonBrightnessUp"><action name="Execute" command="@CFG@/osd bright up"/></keybind>
+    <keybind key="XF86MonBrightnessDown"><action name="Execute" command="@CFG@/osd bright down"/></keybind>
+    <keybind key="XF86AudioPlay"><action name="Execute" command="playerctl play-pause"/></keybind>
+    <keybind key="XF86AudioNext"><action name="Execute" command="playerctl next"/></keybind>
+    <keybind key="XF86AudioPrev"><action name="Execute" command="playerctl previous"/></keybind>
+    <keybind key="W-v"><action name="Execute" command="@CFG@/clip"/></keybind>
+    <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
+    <keybind key="W-Up"><action name="If"><query tiled="any"/><then><action name="SnapToEdge" direction="up" combine="yes"/></then><else><action name="Maximize"/></else></action></keybind>
+    <keybind key="W-Down"><action name="If"><query maximized="yes"/><then><action name="UnMaximize"/></then><else><action name="If"><query tiled="any"/><then><action name="SnapToEdge" direction="down" combine="yes"/></then><else><action name="Iconify"/></else></action></else></action></keybind>
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left" combine="yes"/></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right" combine="yes"/></keybind>
+    <keybind key="C-S-Up"><action name="Execute" command="@CFG@/osd vol up"/></keybind>
+    <keybind key="C-S-Down"><action name="Execute" command="@CFG@/osd vol down"/></keybind>
+    <keybind key="C-S-space"><action name="Execute" command="playerctl play-pause"/></keybind>
+    <keybind key="C-S-Right"><action name="Execute" command="playerctl next"/></keybind>
+    <keybind key="C-S-Left"><action name="Execute" command="playerctl previous"/></keybind>
+  </keyboard>
+  <snapping>
+    <range>10</range>
+    <cornerRange>50</cornerRange>
+    <topMaximize>yes</topMaximize>
+  </snapping>
+  <mouse>
+    <default/>
+    <!-- escritorio: clic izquierdo lo deja activo (Alt+F4 = apagar), el derecho abre el menu -->
+    <!-- con Alt (antes Super): arrastrar con clic izquierdo mueve, con clic derecho cambia el tamano -->
+    <context name="Frame">
+      <mousebind button="W-Left" action="Press"><action name="None"/></mousebind>
+      <mousebind button="W-Left" action="Drag"><action name="None"/></mousebind>
+      <mousebind button="A-Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="A-Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="A-Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+      <mousebind button="W-Right" action="Press"><action name="None"/></mousebind>
+      <mousebind button="W-Right" action="Drag"><action name="None"/></mousebind>
+      <mousebind button="A-Right" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="A-Right" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+    <context name="Root">
+      <mousebind button="Left" action="Press"><action name="Unfocus"/></mousebind>
+      <mousebind button="Middle" action="Press"><action name="None"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="ShowMenu" menu="root-menu"/></mousebind>
+    </context>
+  </mouse>
+  <libinput>
+    <device category="touchpad"><tap>yes</tap><naturalScroll>yes</naturalScroll><pointerSpeed>0.13</pointerSpeed><disableWhileTyping>no</disableWhileTyping></device>
+    <device category="non-touch"><accelProfile>flat</accelProfile><pointerSpeed>0.13</pointerSpeed></device>
+    <device category="default"><pointerSpeed>0.13</pointerSpeed><disableWhileTyping>no</disableWhileTyping></device>
+  </libinput>
+</labwc_config>
