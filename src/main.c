@@ -1,5 +1,8 @@
 /* labwc-shell: conexion con Wayland, superficies, buffers, procesos y bucle de eventos */
 #include "shell.h"
+#include <xkbcommon/xkbcommon.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
@@ -174,10 +177,28 @@ void capture(const char *const argv[], CaptureFn fn, void *data) {
   c->fn = fn; c->data = data;
   sd_event_add_io(G.ev, NULL, p[0], EPOLLIN, cap_read, c);
 }
-void panel(const char *what) {
-  char *p = path_join(G.cfg, "panel");
-  const char *v[] = {p, what, NULL};
-  spawn(v, -1);
+void panel(const char *what) { shell_command(what); }
+
+/* ---------- ordenes de fuera (atajos de teclado): echo menu > $XDG_RUNTIME_DIR/labwc-shell.fifo ---------- */
+static int on_fifo(sd_event_source *s, int fd, uint32_t rev, void *u) {
+  static char acc[256];
+  static size_t n;
+  char b[128];
+  ssize_t k;
+  while ((k = read(fd, b, sizeof b)) > 0)
+    for (ssize_t i = 0; i < k; i++) {
+      if (b[i] == '\n') { acc[n] = 0; if (n) shell_command(acc); n = 0; }
+      else if (n < sizeof acc - 1) acc[n++] = b[i];
+    }
+  return 0;
+}
+static void fifo_init(void) {
+  char *p = path_join(G.rt, "labwc-shell.fifo");
+  unlink(p);
+  if (!mkfifo(p, 0600)) {
+    int fd = open(p, O_RDWR | O_NONBLOCK | O_CLOEXEC); /* RDWR: nunca se queda sin lector */
+    if (fd >= 0) sd_event_add_io(G.ev, NULL, fd, EPOLLIN, on_fifo, NULL);
+  }
   free(p);
 }
 sd_event_source *timer_after(uint64_t ms, sd_event_time_handler_t fn, void *data) {
@@ -346,6 +367,90 @@ void surf_destroy(Surf *f) {
   f->configured = false;
 }
 
+/* ---------- teclado: solo mientras un panel pide escribir (contrasena Wi-Fi) ---------- */
+static struct wl_keyboard *kbd;
+static struct xkb_context *xkb_ctx;
+static struct xkb_keymap *xkb_map;
+static struct xkb_state *xkb_st;
+static void k_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd, uint32_t size) {
+  if (fmt != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) { close(fd); return; }
+  char *m = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  close(fd);
+  if (m == MAP_FAILED) return;
+  if (!xkb_ctx) xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+  struct xkb_keymap *km = xkb_ctx ? xkb_keymap_new_from_string(xkb_ctx, m, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+  munmap(m, size);
+  if (!km) return;
+  if (xkb_st) xkb_state_unref(xkb_st);
+  if (xkb_map) xkb_keymap_unref(xkb_map);
+  xkb_map = km;
+  xkb_st = xkb_state_new(km);
+}
+static int rep_rate = 25, rep_delay = 600;
+static uint32_t rep_key;
+static sd_event_source *rep_timer;
+static void key_dispatch(uint32_t key) {
+  if (!xkb_st) return;
+  char u[16] = "";
+  xkb_keysym_t sym = xkb_state_key_get_one_sym(xkb_st, key + 8);
+  xkb_state_key_get_utf8(xkb_st, key + 8, u, sizeof u);
+  if (launcher_open()) launcher_key(sym, u);
+  else pane_key(sym, u);
+}
+static void rep_stop(void) {
+  if (rep_timer) { sd_event_source_disable_unref(rep_timer); rep_timer = NULL; }
+  rep_key = 0;
+}
+static int rep_fire(sd_event_source *s, uint64_t t, void *u) {
+  if (!rep_key || !kbd) { rep_stop(); return 0; }
+  key_dispatch(rep_key);
+  uint64_t now;
+  sd_event_now(G.ev, CLOCK_MONOTONIC, &now);
+  sd_event_source_set_time(s, now + 1000000 / MAX(1, rep_rate));
+  sd_event_source_set_enabled(s, SD_EVENT_ON);
+  return 0;
+}
+bool kb_ctrl(void) { return xkb_st && xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0; }
+bool kb_shift(void) { return xkb_st && xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0; }
+static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {}
+static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
+  rep_stop();
+  launcher_focus_lost(s);
+}
+static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
+  if (state != WL_KEYBOARD_KEY_STATE_PRESSED) { if (key == rep_key) rep_stop(); return; }
+  if (!xkb_st) return;
+  rep_stop();
+  key_dispatch(key);
+  if (kbd && xkb_map && xkb_keymap_key_repeats(xkb_map, key + 8) && rep_rate > 0) {
+    rep_key = key;
+    rep_timer = timer_after(rep_delay, rep_fire, NULL);
+  }
+}
+static void k_mods(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t group) {
+  if (xkb_st) xkb_state_update_mask(xkb_st, dep, lat, lock, 0, 0, group);
+}
+static void k_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) { rep_rate = rate; rep_delay = delay; }
+static const struct wl_keyboard_listener K_EV = {k_keymap, k_enter, k_leave, k_key, k_mods, k_repeat};
+static bool want_kb, has_kb; /* has_kb: el asiento tiene teclado (en sesiones sin teclado pedirlo es un error) */
+static void kb_bind(void) {
+  if (kbd || !G.seat || !has_kb) return;
+  kbd = wl_seat_get_keyboard(G.seat);
+  wl_keyboard_add_listener(kbd, &K_EV, NULL);
+}
+void kb_acquire(void) {
+  want_kb = true;
+  kb_bind();
+}
+void kb_release(void) {
+  want_kb = false;
+  rep_stop();
+  if (kbd) { wl_keyboard_release(kbd); kbd = NULL; }
+  if (xkb_st) { xkb_state_unref(xkb_st); xkb_st = NULL; }
+  if (xkb_map) { xkb_keymap_unref(xkb_map); xkb_map = NULL; }
+  if (xkb_ctx) { xkb_context_unref(xkb_ctx); xkb_ctx = NULL; }
+}
+
 /* ---------- puntero ---------- */
 static int dir_acc;
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
@@ -384,6 +489,9 @@ static void p_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) {}
 static const struct wl_pointer_listener P_EV = {p_enter, p_leave, p_motion, p_button, p_axis, p_frame, p_source, p_stop, p_discrete};
 
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
+  has_kb = caps & WL_SEAT_CAPABILITY_KEYBOARD;
+  if (has_kb && want_kb) kb_bind();
+  else if (!has_kb && kbd) { rep_stop(); wl_keyboard_release(kbd); kbd = NULL; }
   bool has = caps & WL_SEAT_CAPABILITY_POINTER;
   if (has && !G.pointer) {
     G.pointer = wl_seat_get_pointer(s);
@@ -559,6 +667,7 @@ int main(void) {
   sd_event_add_time(G.ev, &tick, CLOCK_REALTIME, next_second(), 20000, on_tick, NULL);
   sd_event_source_set_enabled(tick, SD_EVENT_ON);
   sd_event_add_signal(G.ev, NULL, SIGCHLD, on_sigchld, NULL);
+  fifo_init();
   sd_event_add_signal(G.ev, NULL, SIGTERM, on_quit, NULL);
   sd_event_add_signal(G.ev, NULL, SIGINT, on_quit, NULL);
   sd_event_add_signal(G.ev, NULL, SIGHUP, on_quit, NULL);

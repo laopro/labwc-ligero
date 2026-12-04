@@ -599,7 +599,6 @@ int main(int argc, char **argv) {
   button(b, "Wallpaper", "A picture or a solid color", "Change...", G_CALLBACK(wallpaper));
   section(b, "Text and icons");
   spin(b, "Taskbar text size", "In pixels (default 13)", "appearance", "font_px", 13, 10, 20, FALSE);
-  spin(b, "Start menu text size", "In pixels (default 20)", "appearance", "menu_px", 20, 12, 40, TRUE);
   theme_combo(b, "Icons", "appearance", "icon_theme", "Papirus-Dark", FALSE);
   const char *ec = g_getenv("XCURSOR_THEME");
   theme_combo(b, "Mouse pointer", "appearance", "cursor_theme", ec ? ec : "default", TRUE);
@@ -644,6 +643,16 @@ int main(int argc, char **argv) {
   sw(b, "Mouse acceleration", "Off is better for games: the pointer moves the same at any speed (touchpad not affected)", "mouse", "acceleration", FALSE, TRUE);
 
   /* Energia */
+  /* Menu Inicio y Alt+Tab */
+  b = page(st, "Start menu", "Start menu");
+  section(b, "Start menu");
+  sw(b, "Most used apps first", "Apps you open more appear at the top", "start_menu", "most_used_first", TRUE, FALSE);
+  spin(b, "Apps shown", "Rows visible before scrolling", "start_menu", "rows", 10, 5, 16, FALSE);
+  spin(b, "Width", "In pixels (default 460)", "start_menu", "width", 460, 320, 900, FALSE);
+  section(b, "Alt + Tab");
+  combo(b, "Window switcher", NULL, "alttab", "style", "thumbnail", TRUE, "thumbnail", "Boxes with icon and name", "classic", "List", NULL);
+  combo(b, "Show on", NULL, "alttab", "output", "focused", TRUE, "focused", "Current screen", "all", "All screens", NULL);
+
   b = page(st, "Power", "Power");
   section(b, "When I'm away");
   combo(b, "Lock the screen after", "Videos playing keep it awake", "power", "lock_minutes", "10", FALSE, "0", "Never", "5", "5 minutes", "10", "10 minutes",
@@ -670,6 +679,8 @@ int main(int argc, char **argv) {
   b = page(st, "Clipboard", "Clipboard");
   sw(b, "Keep history after restarting", "Text and pictures stay in Win + V", "clipboard", "keep_after_restart", TRUE, FALSE);
   spin(b, "Items to remember", NULL, "clipboard", "max_items", 25, 5, 200, FALSE);
+  sw(b, "Paste automatically", "Choosing an item in Win + V pastes it right away", "clipboard", "auto_paste", TRUE, FALSE);
+  spin(b, "Items shown in Win + V", "Rows visible before scrolling", "clipboard", "rows", 8, 4, 14, FALSE);
   button(b, "Clear history", "Pinned items are kept", "Clear", G_CALLBACK(clear_clip));
 
   /* Apps */

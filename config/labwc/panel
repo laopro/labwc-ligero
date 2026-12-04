@@ -1,6 +1,10 @@
 #!/bin/sh
 # uso: panel menu|start|power|shutdown (fuzzel)  |  wifi|bt|bat|vol|notif (labwc-popup, en C)  |  close
 # Solo hay un menu a la vez y nada queda en memoria al cerrarlo.
+# labwc-shell hace todo esto por dentro (en C, sin abrir programas): se le manda la orden.
+# Si no esta corriendo, se usa fuzzel como respaldo.
+fifo="${XDG_RUNTIME_DIR:-/tmp}/labwc-shell.fifo"
+if [ -p "$fifo" ] && pgrep -x labwc-shell >/dev/null; then printf '%s\n' "${1:-close}" > "$fifo"; exit 0; fi
 f="${XDG_RUNTIME_DIR:-/tmp}/labwc-menu" new=$1 dir=${0%/*}
 if pkill -x 'fuzzel|labwc-popup'; then
   read -r old 2>/dev/null < "$f"
@@ -25,7 +29,7 @@ case $new in
     case $n in
       0) swaylock -f -c 1f2228 ;;
       1) systemctl suspend ;;
-      2) labwc --exit ;;
+      2) if pgrep -x dwl >/dev/null; then pkill -x dwl; else labwc --exit; fi ;;
       3) systemctl reboot ;;
       4) systemctl poweroff ;;
     esac ;;

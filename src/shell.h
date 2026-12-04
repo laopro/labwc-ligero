@@ -50,7 +50,10 @@ struct Settings {
   int notif_timeout; /* segundos */
   bool notif_top;
   int clip_max;
-  bool clip_keep;
+  bool clip_keep, clip_paste;
+  int clip_rows;
+  int menu_rows, menu_width;
+  bool menu_frequent;
   char icon_theme[64];
 };
 extern struct Settings S;
@@ -189,6 +192,30 @@ typedef struct MItem {
 typedef void (*MenuFn)(int id, void *data);
 void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *));
 void menu_close(void);
+void bar_set_layer(void);
+
+/* pane.c: paneles dentro de la barra (sin GTK) */
+enum { PANE_BAT = 1, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF };
+void pane_key(uint32_t sym, const char *utf8);
+void kb_acquire(void);
+void kb_release(void);
+bool kb_ctrl(void);
+bool kb_shift(void);
+/* launcher.c: menu Inicio, menu de energia y Win+V (reemplaza a fuzzel) */
+void shell_command(const char *what);
+bool launcher_open(void);
+void launcher_close(void);
+void launcher_key(uint32_t sym, const char *utf8);
+void launcher_focus_lost(struct wl_surface *s);
+char *run_out(const char *const argv[]);
+char *run_out_len(const char *const argv[], size_t *len);
+pixman_image_t *icon_from_memory(const uint8_t *buf, size_t len, int px);
+/* notify.c: historial para el panel */
+typedef struct { uint32_t id; const char *app, *summary, *body, *icon, *entry; } NoteView;
+int notify_history(NoteView *out, int max);
+void pane_toggle(int kind, Surf *bar, int ax, int aw);
+void pane_close(void);
+bool pane_open(void);
 
 /* tray.c */
 void tray_init(void);

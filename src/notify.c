@@ -37,6 +37,12 @@ static int hover_note = -1, hover_act = -1;
 typedef struct Hist { struct Hist *next; uint32_t id; char *app, *summary, *body, *icon, *entry; } Hist;
 static Hist *hist;
 
+int notify_history(NoteView *out, int max) {
+  int n = 0;
+  for (Hist *h = hist; h && n < max; h = h->next)
+    out[n++] = (NoteView){h->id, h->app, h->summary, h->body, h->icon, h->entry};
+  return n;
+}
 static void note_free(Note *n) {
   if (n->timer) sd_event_source_disable_unref(n->timer);
   free(n->app); free(n->summary); free(n->body); free(n->icon); free(n->entry); free(n->sync);

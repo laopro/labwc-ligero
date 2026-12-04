@@ -5,5 +5,5 @@ Comment=Appearance, taskbar, keyboard, power and more
 Exec=@CFG@/bin/labwc-settings
 Icon=preferences-system
 Categories=Settings;
-OnlyShowIn=labwc;
+OnlyShowIn=labwc;dwl;
 StartupWMClass=labwc-settings

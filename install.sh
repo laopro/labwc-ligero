@@ -29,7 +29,7 @@ if [ $PKGS = 1 ]; then
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
       networkmanager bluez bluez-utils pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit power-profiles-daemon papirus-icon-theme noto-fonts xdg-user-dirs swappy bluetui
-      base-devel pkgconf gtk3 gtk-layer-shell libpulse json-glib wayland fcft pixman systemd-libs"
+      base-devel pkgconf gtk3 gtk-layer-shell libpulse json-glib wayland fcft pixman systemd-libs libxkbcommon"
     # pipewire-pulse choca con pulseaudio: solo si no esta pulseaudio
     pacman -Qq pulseaudio >/dev/null 2>&1 || LIST="$LIST pipewire-pulse"
     got() { pacman -Qq "$1" >/dev/null 2>&1 || pacman -Qqg "$1" >/dev/null 2>&1; }
@@ -52,7 +52,7 @@ if [ $PKGS = 1 ]; then
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
       NetworkManager-tui bluez pipewire-pulseaudio wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
-      gcc make pkgconf-pkg-config gtk3-devel gtk-layer-shell-devel pulseaudio-libs-devel json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel"
+      gcc make pkgconf-pkg-config gtk3-devel gtk-layer-shell-devel pulseaudio-libs-devel json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel"
     got() { rpm -q "$1" >/dev/null 2>&1; }
     have() { dnf -q list "$1" >/dev/null 2>&1; }
     inst() { root dnf install -y "$@"; }
@@ -61,7 +61,7 @@ if [ $PKGS = 1 ]; then
     LIST="labwc fuzzel foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
       pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
       xdg-desktop-portal-gtk udisks2 gvfs polkitd power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
-      build-essential pkg-config libgtk-3-dev libgtk-layer-shell-dev libpulse-dev libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev"
+      build-essential pkg-config libgtk-3-dev libgtk-layer-shell-dev libpulse-dev libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev libgtk-3-bin"
     got() { dpkg -s "$1" >/dev/null 2>&1; }
     [ $UPD = 1 ] || root apt-get update >/dev/null
     have() { apt-cache show "$1" >/dev/null 2>&1; }
@@ -86,7 +86,7 @@ if [ $PKGS = 1 ]; then
 fi
 for p in labwc fuzzel foot; do command -v $p >/dev/null || die "Falta $p (no se pudo instalar)."; done
 for p in cc make pkg-config wayland-scanner; do command -v $p >/dev/null || die "Falta $p para compilar."; done
-pkg-config --exists gtk+-3.0 gtk-layer-shell-0 libpulse-mainloop-glib json-glib-1.0 wayland-client pixman-1 libsystemd || die "Faltan librerias de desarrollo (gtk3, gtk-layer-shell, libpulse, json-glib, wayland, pixman, libsystemd)."
+pkg-config --exists gtk+-3.0 gtk-layer-shell-0 libpulse-mainloop-glib json-glib-1.0 wayland-client pixman-1 libsystemd xkbcommon || die "Faltan librerias de desarrollo (gtk3, gtk-layer-shell, libpulse, json-glib, wayland, pixman, libsystemd)."
 [ -f /usr/include/fcft/fcft.h ] || die "Falta fcft (libreria de texto de foot y fuzzel) con sus cabeceras."
 
 # ---------- respaldo ----------

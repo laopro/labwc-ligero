@@ -53,7 +53,7 @@ static bool flag_up(void) {
   return e;
 }
 static void set_layer(void) {
-  bool up = M.open || flag_up();
+  bool up = M.open || pane_open() || launcher_open() || flag_up();
   Output *o;
   wl_list_for_each(o, &G.outputs, link) {
     if (!o->bar.ls || o->bar_up == up) continue;
@@ -69,7 +69,8 @@ void bar_flag_changed(void) {
   if (panel_was_open && !open) { bar_refresh_volume(); bar_refresh_net(); } /* se cerro un panel: puede haber cambiado algo */
   panel_was_open = open;
 }
-bool any_menu_open(void) { return M.open; }
+bool any_menu_open(void) { return M.open || pane_open(); }
+void bar_set_layer(void) { set_layer(); }
 
 void menu_close(void) {
   if (!M.open) return;
@@ -628,12 +629,12 @@ static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
   }
   case K_TRAY: tray_press(f, h->x, h->idx, button); break;
   case K_DRIVES: mount_menu(f, h->x, h->w); break;
-  case K_NET: if (left) panel("wifi"); break;
-  case K_BT: if (left) panel("bt"); break;
-  case K_VOL: if (left) panel("vol"); break;
-  case K_BAT: if (left) panel("bat"); break;
+  case K_NET: if (left) pane_toggle(PANE_NET, f, h->x, h->w); break;
+  case K_BT: if (left) pane_toggle(PANE_BT, f, h->x, h->w); break;
+  case K_VOL: if (left) pane_toggle(PANE_VOL, f, h->x, h->w); break;
+  case K_BAT: if (left) pane_toggle(PANE_BAT, f, h->x, h->w); break;
   case K_POWER: if (left) panel("power"); break;
-  case K_NOTIF: if (left) panel("notif"); break;
+  case K_NOTIF: if (left) pane_toggle(PANE_NOTIF, f, h->x, h->w); break;
   case K_DESK: if (left) show_desktop(); break;
   }
 }

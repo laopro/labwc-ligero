@@ -546,3 +546,13 @@ char *desktop_lookup(const char *app_id, const char *key) {
   free(s);
   return v;
 }
+
+pixman_image_t *icon_from_memory(const uint8_t *buf, size_t len, int px) {
+  int w, h, ch;
+  if (!buf || !len) return NULL;
+  uint8_t *rgba = stbi_load_from_memory(buf, (int)len, &w, &h, &ch, 4);
+  if (!rgba) return NULL;
+  pixman_image_t *img = from_rgba(rgba, w, h, px);
+  stbi_image_free(rgba);
+  return img;
+}

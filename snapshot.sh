@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
 tpl() { mkdir -p "$(dirname "$2")"; sed -e "s|$CFG/labwc|@CFG@|g" -e "s|$HOME|@HOME@|g" "$1" > "$2"; [ -x "$1" ] && chmod +x "$2" || true; }
 rm -rf config themes applications extras src
-for f in apply autostart clip environment files fuzzel.ini menu.xml osd panel ram rc.xml shot.sh; do tpl "$CFG/labwc/$f" "config/labwc/$f"; done
+for f in apply autostart clip environment files fuzzel.ini menu.xml osd panel ram rc.xml shot.sh themerc-override; do tpl "$CFG/labwc/$f" "config/labwc/$f"; done
 for f in xdg-desktop-portal/labwc-portals.conf xdg-desktop-portal-wlr/config labwc-mimeapps.list foot/foot.ini libfm/libfm.conf \
          systemd/user/obex.service.d/no-labwc.conf systemd/user/at-spi-dbus-bus.service.d/no-labwc.conf \
          systemd/user/plasma-xdg-desktop-portal-kde.service.d/no-labwc.conf; do

@@ -54,7 +54,9 @@ Tu configuracion anterior se copia a `~/.config/labwc-ligero-respaldo-FECHA`. Pa
 | | |
 |---|---|
 | Barra | Inicio, ventanas abiertas con menu de clic derecho, bandeja, unidades USB, wifi, bluetooth, volumen, teclado, bateria, reloj, apagar, notificaciones, mostrar escritorio |
-| Paneles | Wi-Fi, Bluetooth, sonido (salida/entrada), bateria + brillo + perfil, notificaciones (escritos en C) |
+| Paneles | Wi-Fi, Bluetooth, sonido (salida/entrada), bateria + brillo + perfil, notificaciones: dentro de la barra, en C, sin abrir programas |
+| Menus | Inicio con buscador (las apps mas usadas primero), energia y Win+V con miniaturas: tambien dentro de la barra (fuzzel queda de respaldo) |
+| Alt+Tab | Cuadros horizontales con vista de la ventana, icono y nombre de la app |
 | Escritorio | Fondo (imagen o color), clic derecho: terminal, administrador de tareas, cambiar fondo |
 | Discos | Montaje automatico de USB y particiones; Windows con inicio rapido se abre en solo lectura |
 | Portapapeles | Historial tipo Win+V con imagenes, anclar, pegado automatico |

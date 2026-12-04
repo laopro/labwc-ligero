@@ -2,7 +2,7 @@
 # labwc-shell: barra, ventanas, bandeja, avisos, fondo, automontaje, inactividad y portapapeles (sin GTK)
 # labwc-popup: paneles de Wi-Fi, Bluetooth, sonido, bateria y avisos (GTK, solo mientras estan abiertos)
 PKGS = gtk+-3.0 gtk-layer-shell-0 libpulse-mainloop-glib json-glib-1.0 gio-unix-2.0
-SPKGS = wayland-client pixman-1 libsystemd
+SPKGS = wayland-client pixman-1 libsystemd xkbcommon
 FLAGS = -O2 -flto -pipe -Wall -Wno-unused-parameter -Wno-deprecated-declarations
 LINK = -s -Wl,-O1,--as-needed
 PROTOS = wlr-foreign-toplevel:wlr-foreign-toplevel-management-unstable-v1 wlr-layer-shell:wlr-layer-shell-unstable-v1 \
@@ -10,7 +10,7 @@ PROTOS = wlr-foreign-toplevel:wlr-foreign-toplevel-management-unstable-v1 wlr-la
          cursor-shape:cursor-shape-v1 tablet:tablet-unstable-v2
 GEN_H = $(foreach p,$(PROTOS),$(word 1,$(subst :, ,$(p))).h)
 GEN_C = $(GEN_H:.h=.c)
-SRC = main.c conf.c draw.c bar.c tray.c notify.c mount.c misc.c
+SRC = main.c conf.c draw.c bar.c tray.c notify.c mount.c misc.c pane.c launcher.c
 
 all: ../bin/labwc-popup ../bin/labwc-shell ../bin/labwc-settings
 

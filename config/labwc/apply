@@ -46,6 +46,24 @@ sed -i '/<libinput>/,/<\/libinput>/c\
     <device category="default"><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
   </libinput>' "$d/rc.xml"
 
+# ---- Alt+Tab: cuadros con icono y nombre de la app (thumbnail) o lista ----
+ats=$(val alttab style thumbnail); case $ats in classic|thumbnail) ;; *) ats=thumbnail ;; esac
+ato=$(val alttab output focused); case $ato in all|focused|cursor) ;; *) ato=focused ;; esac
+grep -q '<windowSwitcher' "$d/rc.xml" || sed -i 's|</labwc_config>|  <windowSwitcher>\n    <osd show="yes" />\n  </windowSwitcher>\n</labwc_config>|' "$d/rc.xml"
+sed -i "s|<osd show=\"yes\"[^/]*/>|<osd show=\"yes\" style=\"$ats\" output=\"$ato\" thumbnailLabelFormat=\"%n\" />|" "$d/rc.xml"
+t=$d/themerc-override
+[ -f "$t" ] || : > "$t"
+setk() { if grep -q "^$1:" "$t"; then sed -i "s|^$1:.*|$1: $2|" "$t"; else echo "$1: $2" >> "$t"; fi; }
+setk osd.window-switcher.style-thumbnail.width.max 90%
+setk osd.window-switcher.style-thumbnail.padding 10
+setk osd.window-switcher.style-thumbnail.item.width 170
+setk osd.window-switcher.style-thumbnail.item.height 160
+setk osd.window-switcher.style-thumbnail.item.padding 10
+setk osd.window-switcher.style-thumbnail.item.icon.size 40
+setk osd.window-switcher.style-thumbnail.item.active.bg.color "#353a45"
+setk osd.window-switcher.style-thumbnail.item.active.border.color "#$accent"
+setk osd.window-switcher.style-thumbnail.item.active.border.width 2
+
 # ---- fuzzel (Inicio, Win+V, apagar) ----
 f=$d/fuzzel.ini
 [ "$pos" = top ] && a=top-left || a=bottom-left

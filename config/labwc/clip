@@ -1,6 +1,10 @@
 #!/bin/sh
 # Historial del portapapeles al estilo Win+V (cliphist + fuzzel). Nada queda en memoria.
 # Enter: pegar · Supr: borrar · Ctrl+P: anclar/desanclar · Ctrl+Shift+Supr: borrar todo
+# labwc-shell hace todo esto por dentro (en C, sin abrir programas): se le manda la orden.
+# Si no esta corriendo, se usa fuzzel como respaldo.
+fifo="${XDG_RUNTIME_DIR:-/tmp}/labwc-shell.fifo"
+if [ -p "$fifo" ] && pgrep -x labwc-shell >/dev/null; then printf '%s\n' clip > "$fifo"; exit 0; fi
 dir=${0%/*}
 data=${XDG_DATA_HOME:-$HOME/.local/share}/labwc-clip
 pins=$data/pins thumbs=${XDG_CACHE_HOME:-$HOME/.cache}/labwc-clip
