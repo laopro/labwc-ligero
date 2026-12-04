@@ -10,3 +10,5 @@ command -v cliphist >/dev/null && grep -qs "^keep_after_restart=false" "$HOME/.c
 # reintenta unos segundos por si la TV todavia no esta lista, sin retrasar la barra
 [ -f "$HOME/.config/labwc/monitors" ] && (for i in 1 2 3 4 5; do sh "$HOME/.config/labwc/monitors" 2>/dev/null && break; sleep 1; done) &
 "$HOME/.config/labwc/bin/labwc-shell" >/dev/null 2>&1 &
+# si el portal quedo vivo de una sesion anterior, no ofrece captura de pantalla (OBS, compartir): reiniciarlo
+(dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP; systemctl --user try-restart xdg-desktop-portal.service) >/dev/null 2>&1 &

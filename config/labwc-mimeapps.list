@@ -1,7 +1,7 @@
 [Default Applications]
 inode/directory=pcmanfm.desktop;pcmanfm-qt.desktop;
 text/plain=l3afpad.desktop;featherpad.desktop;
-application/pdf=org.pwmt.zathura.desktop
+application/pdf=org.pwmt.zathura-pdf-mupdf.desktop;org.pwmt.zathura.desktop;
 image/png=swayimg.desktop;imv.desktop;
 image/jpeg=swayimg.desktop;imv.desktop;
 image/gif=swayimg.desktop;imv.desktop;
