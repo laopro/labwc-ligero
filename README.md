@@ -22,7 +22,14 @@ labwc-ligero check      # solo dice si hay algo nuevo
 labwc-ligero version
 ```
 
-Tambien en **Settings > About > Check for updates**. Antes de cada actualizacion se guarda un respaldo en
+Tambien en **Settings > About > Check for updates**.
+
+**Que se conserva al actualizar:** tus ajustes de Settings (`settings.ini`, no se incluye en el paquete),
+el teclado y variables de `environment`, fondo, apps predeterminadas, GTK, pantallas (`monitors`) y
+cualquier archivo que hayas cambiado a mano. Un archivo solo se reemplaza si cambio en el paquete y no lo
+editaste; si lo editaste, la version nueva queda al lado como `NOMBRE.labwc-new` para que compares.
+Solo se instalan los paquetes que faltan (no se actualiza el resto del sistema), solo se recompila si cambio
+el codigo en C, y la barra se reinicia solo si cambio. Antes de cada actualizacion se guarda un respaldo en
 `~/.config/labwc-ligero-respaldo-FECHA` (se conservan los 3 ultimos).
 
 Si tienes la version vieja del `.run`, instala una vez con `git clone` como arriba (tus ajustes se respaldan)

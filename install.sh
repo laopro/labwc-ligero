@@ -37,6 +37,8 @@ if [ $PKGS = 1 ]; then
     # En Arch nunca se instala con "pacman -Sy" a medias (rompe el sistema y las actualizaciones):
     # primero las llaves de la propia distro y luego todo junto con -Syu.
     inst() {
+      # al actualizar solo se agregan los paquetes que faltan: no se toca el resto del sistema
+      [ $UPD = 1 ] && { root pacman -S --needed --noconfirm "$@"; return; }
       if [ -z "${KEYS_OK:-}" ]; then
         KEYS_OK=1; k=
         for p in archlinux-keyring cachyos-keyring endeavouros-keyring manjaro-keyring; do pacman -Qq "$p" >/dev/null 2>&1 && k="$k $p"; done
@@ -98,30 +100,62 @@ ls -d "$CFG"/labwc-ligero-respaldo-* 2>/dev/null | head -n -3 | while read -r o;
 
 # ---------- archivos ----------
 say "Copiando el escritorio..."
-# en una actualizacion lo personal se queda como esta
-KEEP="labwc/monitors labwc/settings.ini labwc/wallpaper labwc/environment labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini"
-keep() { [ $UPD = 1 ] && [ -e "$CFG/$1" ] && case " $KEEP " in *" $1 "*) return 0 ;; esac; return 1; }
-WP=$(ls extras/wallpaper.* 2>/dev/null | head -1)
-[ $UPD = 1 ] && [ -e "$CFG/labwc/wallpaper" ] && WP=
-if [ -n "$WP" ]; then mkdir -p "$DATA/labwc-ligero"; cp "$WP" "$DATA/labwc-ligero/"; WP="$DATA/labwc-ligero/${WP##*/}"; fi
-copy() {
+# Registro de lo instalado (hash por archivo). Al actualizar, un archivo solo se reemplaza si no lo
+# cambiaste tu; si lo cambiaste se queda como esta y la version nueva va como NOMBRE.labwc-new.
+MAN="$DATA/labwc-ligero/installed.sha"; mkdir -p "${MAN%/*}"; touch "$MAN"
+hash() { sha256sum < "$1" | cut -c1-64; }
+recorded() { awk -v k="$1" '$2==k{h=$1} END{print h}' "$MAN"; }
+record() { awk -v k="$1" '$2!=k' "$MAN" > "$MAN.t"; echo "$2  $1" >> "$MAN.t"; mv "$MAN.t" "$MAN"; }
+put() { # $1 archivo del paquete, $2 destino. Solo escribe si el paquete cambio desde la ultima vez
   mkdir -p "$(dirname "$2")"
-  sed -e "s|@CFG@|$CFG/labwc|g" -e "s|@HOME@|$HOME|g" -e "s|@WALLPAPER@|${WP:-#24344d}|g" "$1" > "$2"
-  if [ -x "$1" ]; then chmod +x "$2"; fi
+  t=$(mktemp "$DATA/labwc-ligero/.tmp.XXXXXX")
+  sed -e "s|@CFG@|$CFG/labwc|g" -e "s|@HOME@|$HOME|g" -e "s|@WALLPAPER@|${WP:-#24344d}|g" "$1" > "$t"
+  nh=$(hash "$t")                          # lo que trae el paquete ahora
+  if [ -e "$2" ] && [ "$nh" = "$(recorded "pkg:$2")" ]; then rm -f "$t"; return 0; fi   # no cambio: no se toca
+  if [ -e "$2" ]; then
+    ch=$(hash "$2"); dr=$(recorded "$2")   # dr: lo ultimo que escribimos aqui
+    if [ "$ch" = "$nh" ]; then rm -f "$t"; record "$2" "$ch"; record "pkg:$2" "$nh"; return 0; fi
+    if [ -n "$dr" ] && [ "$ch" != "$dr" ]; then   # lo cambiaste tu: no se pisa
+      mv -f "$t" "$2.labwc-new"; chmod 644 "$2.labwc-new"; record "pkg:$2" "$nh"
+      warn "Cambiaste $2 a mano: la version nueva quedo en $2.labwc-new"
+      return 0
+    fi
+  fi
+  if [ -x "$1" ]; then chmod 755 "$t"; else chmod 644 "$t"; fi
+  mv -f "$t" "$2"; record "$2" "$(hash "$2")"; record "pkg:$2" "$nh"; WROTE=1
 }
+WP=$(ls extras/wallpaper.* 2>/dev/null | head -1)
+[ -e "$CFG/labwc/wallpaper" ] && WP=
+if [ -n "$WP" ]; then mkdir -p "$DATA/labwc-ligero"; cp "$WP" "$DATA/labwc-ligero/"; WP="$DATA/labwc-ligero/${WP##*/}"; fi
 # resolucion fijada a mano en autostart (versiones viejas) -> ~/.config/labwc/monitors (Settings > Display)
 if [ ! -e "$CFG/labwc/monitors" ] && grep -qs '^[^#]*wlr-randr --output' "$CFG/labwc/autostart"; then
   { printf '#!/bin/sh\n# Pantallas de esta compu (Settings > Display). Lo aplica autostart al entrar.\nset -e\n'
     grep -o 'wlr-randr --output [^;&|>]*' "$CFG/labwc/autostart" | sed 's/ *$//'; } > "$CFG/labwc/monitors"
   say "Resolucion de pantalla conservada en $CFG/labwc/monitors"
 fi
-find config -type f | while read -r f; do keep "${f#config/}" || copy "$f" "$CFG/${f#config/}"; done
-copy themes/Win/openbox-3/themerc "$HOME/.themes/Win/openbox-3/themerc"
-for f in applications/*.desktop; do copy "$f" "$DATA/applications/${f##*/}"; done
-[ -d extras/icons ] && { mkdir -p "$HOME/.icons"; cp -r extras/icons/. "$HOME/.icons/"; }
+# lo tuyo: si ya existe no se toca (Settings, fondo, apps predeterminadas, GTK, pantallas)
+KEEP=" labwc/monitors labwc/wallpaper labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini labwc/environment "
+find config -type f > "$DATA/labwc-ligero/.list"
+WROTE=0
+while IFS= read -r f; do
+  rel=${f#config/}
+  case "$KEEP" in *" $rel "*) [ -e "$CFG/$rel" ] || put "$f" "$CFG/$rel" ;; *) put "$f" "$CFG/$rel" ;; esac
+done < "$DATA/labwc-ligero/.list"
+rm -f "$DATA/labwc-ligero/.list"
+CFG_WROTE=$WROTE
+# el entorno: se agregan las variables nuevas, pero no se cambian las que ya tienes (teclado, cursor, tema)
+if [ -e "$CFG/labwc/environment" ]; then
+  [ -n "$(tail -c1 "$CFG/labwc/environment")" ] && echo >> "$CFG/labwc/environment"
+  while IFS= read -r l; do
+    case $l in *=*) k=${l%%=*}; grep -q "^$k=" "$CFG/labwc/environment" || echo "$l" >> "$CFG/labwc/environment" ;; esac
+  done < config/labwc/environment
+else put config/labwc/environment "$CFG/labwc/environment"; fi
+put themes/Win/openbox-3/themerc "$HOME/.themes/Win/openbox-3/themerc"
+for f in applications/*.desktop; do put "$f" "$DATA/applications/${f##*/}"; done
+[ -d extras/icons ] && { mkdir -p "$HOME/.icons"; cp -rn extras/icons/. "$HOME/.icons/"; }
 # comando para actualizar: labwc-ligero update
 mkdir -p "$HOME/.local/bin" "$DATA/labwc-ligero"
-cp bin/labwc-ligero "$HOME/.local/bin/labwc-ligero"; chmod +x "$HOME/.local/bin/labwc-ligero"
+put bin/labwc-ligero "$HOME/.local/bin/labwc-ligero"
 HERE=$(pwd -P)
 if [ -d .git ]; then
   git log -1 --format='%cd (%h)' --date=format:'%Y-%m-%d %H:%M' > "$CFG/labwc/VERSION" 2>/dev/null || true
@@ -146,9 +180,24 @@ rm -rf "$CFG/waybar-labwc"
 
 # ---------- compilar ----------
 say "Compilando las partes en C..."
-rm -rf "$CFG/labwc/src"; cp -r src "$CFG/labwc/src"
-run make -C "$CFG/labwc/src" -B || die "No compilo (detalles en el registro)."
+if [ $UPD = 1 ]; then
+  WROTE=0; find src -type f > "$DATA/labwc-ligero/.list"
+  while IFS= read -r f; do put "$f" "$CFG/labwc/$f"; done < "$DATA/labwc-ligero/.list"
+  rm -f "$DATA/labwc-ligero/.list"
+  SRC_WROTE=$WROTE
+  # solo se recompila si cambio algo (o si falta un programa)
+  if [ "$SRC_WROTE" = 1 ] || [ ! -x "$CFG/labwc/bin/labwc-shell" ]; then
+    run make -C "$CFG/labwc/src" || die "No compilo (detalles en el registro)."
+  fi
+else
+  rm -rf "$CFG/labwc/src"; cp -r src "$CFG/labwc/src"
+  run make -C "$CFG/labwc/src" -B || die "No compilo (detalles en el registro)."
+  SRC_WROTE=1
+fi
 [ -x "$CFG/labwc/bin/labwc-popup" ] && [ -x "$CFG/labwc/bin/labwc-shell" ] && [ -x "$CFG/labwc/bin/labwc-settings" ] || die "No se generaron los programas."
+
+# ---------- aplicar ajustes (teclado, raton, fuzzel, GTK) ----------
+"$CFG/labwc/apply" >/dev/null 2>&1 || true
 
 # ---------- sistema ----------
 if [ $SYS = 1 ]; then
@@ -189,11 +238,12 @@ fi
 
 # ---------- actualizacion: aplicar ya, sin cerrar sesion ----------
 if [ $UPD = 1 ]; then
-  "$CFG/labwc/apply" >/dev/null 2>&1 || true   # settings.ini -> rc.xml, teclado, raton, fuzzel
   if [ -n "${WAYLAND_DISPLAY:-}" ] && pgrep -x labwc >/dev/null; then
-    labwc --reconfigure 2>/dev/null || true
-    pkill -x labwc-shell 2>/dev/null && sleep 1
-    setsid -f "$CFG/labwc/bin/labwc-shell" >/dev/null 2>&1 </dev/null || true
+    [ "${CFG_WROTE:-0}" = 1 ] && labwc --reconfigure 2>/dev/null || true
+    if [ "${SRC_WROTE:-0}" = 1 ]; then # solo si la barra cambio; -KILL mata tambien su vigilante
+      pkill -KILL -x labwc-shell 2>/dev/null; sleep 0.5
+      setsid -f "$CFG/labwc/bin/labwc-shell" >/dev/null 2>&1 </dev/null || true
+    fi
   fi
   say "Actualizado a: $(cat "$CFG/labwc/VERSION" 2>/dev/null)"
   [ -n "${WARNS:-}" ] && printf "\033[1;33mAvisos:\033[0m$WARNS\n" >&3

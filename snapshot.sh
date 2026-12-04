@@ -15,7 +15,6 @@ tpl "$HOME/.themes/Win/openbox-3/themerc" themes/Win/openbox-3/themerc
 for a in labwc-energia labwc-settings; do
   f="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$a.desktop"; [ -f "$f" ] && tpl "$f" "applications/$a.desktop"
 done
-[ -f "$CFG/labwc/settings.ini" ] && tpl "$CFG/labwc/settings.ini" config/labwc/settings.ini
 mkdir -p src extras
 cp "$CFG"/labwc/src/*.c "$CFG"/labwc/src/*.h "$CFG"/labwc/src/Makefile src/
 rm -f src/wlr-*.[ch] src/viewporter.[ch] src/xdg-shell.[ch] src/ext-*.[ch] src/cursor-shape.[ch] src/tablet.[ch]   # se generan al compilar

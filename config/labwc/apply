@@ -7,6 +7,14 @@ val() { v=$(get "$1" "$2"); [ -n "$v" ] && echo "$v" || echo "$3"; }
 yn() { [ "$1" = true ] && echo yes || echo no; }
 env=$d/environment
 cur() { sed -n "s/^$1=//p" "$env" | head -n 1; }   # lo que no se ha tocado en Settings se queda como esta
+# registro de lo que esta app escribe (la actualizacion lo usa para no pisar tus cambios a mano)
+H=${XDG_DATA_HOME:-$HOME/.local/share}/labwc-ligero/installed.sha
+hsh() { [ -e "$1" ] && sha256sum < "$1" | cut -c1-64; }
+recof() { awk -v k="$1" '$2==k{h=$1} END{print h}' "$H" 2>/dev/null; }
+mine() { r=$(recof "$1"); [ -z "$r" ] || [ "$r" = "$(hsh "$1")" ]; }   # true si no lo has cambiado a mano
+rec() { mkdir -p "${H%/*}"; touch "$H"; awk -v k="$1" '$2!=k' "$H" > "$H.t"; echo "$(hsh "$1")  $1" >> "$H.t"; mv "$H.t" "$H"; }
+ok_rc=0; mine "$d/rc.xml" && ok_rc=1
+ok_fz=0; mine "$d/fuzzel.ini" && ok_fz=1
 
 accent=$(val appearance accent '#0078d4'); accent=${accent#\#}
 icons=$(val appearance icon_theme Papirus-Dark)
@@ -63,5 +71,7 @@ if ! command -v plasmashell >/dev/null; then
 fi
 
 # ---- recargar labwc (teclado, touchpad, cursor) ----
+[ $ok_rc = 1 ] && rec "$d/rc.xml"
+[ $ok_fz = 1 ] && rec "$d/fuzzel.ini"
 [ -n "${LABWC_PID:-}" ] && labwc --reconfigure 2>/dev/null
 exit 0
