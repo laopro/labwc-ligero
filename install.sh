@@ -33,10 +33,18 @@ if [ $PKGS = 1 ]; then
     # pipewire-pulse choca con pulseaudio: solo si no esta pulseaudio
     pacman -Qq pulseaudio >/dev/null 2>&1 || LIST="$LIST pipewire-pulse"
     got() { pacman -Qq "$1" >/dev/null 2>&1 || pacman -Qqg "$1" >/dev/null 2>&1; }
-    [ $UPD = 1 ] || say "Actualizando la lista de paquetes (pide tu contrasena)..."
-    [ $UPD = 1 ] || root pacman -Sy --noconfirm >/dev/null || warn "No se pudo actualizar la lista de paquetes"
     have() { pacman -Si "$1" >/dev/null 2>&1 || pacman -Sg "$1" >/dev/null 2>&1; }
-    inst() { root pacman -S --needed --noconfirm "$@"; }
+    # En Arch nunca se instala con "pacman -Sy" a medias (rompe el sistema y las actualizaciones):
+    # primero las llaves de la propia distro y luego todo junto con -Syu.
+    inst() {
+      if [ -z "${KEYS_OK:-}" ]; then
+        KEYS_OK=1; k=
+        for p in archlinux-keyring cachyos-keyring endeavouros-keyring manjaro-keyring; do pacman -Qq "$p" >/dev/null 2>&1 && k="$k $p"; done
+        say "Actualizando el sistema y las llaves de tu distro (pide tu contrasena)..."
+        [ -n "$k" ] && { root pacman -Sy --needed --noconfirm $k || warn "No se pudieron actualizar las llaves:$k"; }
+      fi
+      root pacman -Syu --needed --noconfirm "$@"
+    }
   elif command -v dnf >/dev/null; then
     PM=dnf
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
