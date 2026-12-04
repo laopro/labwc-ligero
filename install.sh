@@ -22,7 +22,7 @@ if command -v sudo >/dev/null; then SUDO=sudo; elif command -v doas >/dev/null; 
 root() { if [ -n "$SUDO" ]; then echo "+ $SUDO $*" >> "$LOG"; $SUDO "$@" </dev/tty 2>>"$LOG"; else su -c "$*" </dev/tty; fi; }
 
 # ---------- paquetes ----------
-CORE="labwc fuzzel foot swaylock grim slurp wl-clipboard"
+CORE="labwc fuzzel foot swaylock grim slurp wl-clipboard wlr-randr"
 if [ $PKGS = 1 ]; then
   if command -v pacman >/dev/null; then
     PM=pacman
@@ -56,7 +56,7 @@ if [ $PKGS = 1 ]; then
     inst() { root dnf install -y "$@"; }
   elif command -v apt-get >/dev/null; then
     PM=apt
-    LIST="labwc fuzzel foot swaylock grim slurp wl-clipboard cliphist wtype brightnessctl playerctl libnotify-bin btop
+    LIST="labwc fuzzel foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
       pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
       xdg-desktop-portal-gtk udisks2 gvfs polkitd power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
       build-essential pkg-config libgtk-3-dev libgtk-layer-shell-dev libpulse-dev libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev"
@@ -99,7 +99,7 @@ ls -d "$CFG"/labwc-ligero-respaldo-* 2>/dev/null | head -n -3 | while read -r o;
 # ---------- archivos ----------
 say "Copiando el escritorio..."
 # en una actualizacion lo personal se queda como esta
-KEEP="labwc/settings.ini labwc/wallpaper labwc/environment labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini"
+KEEP="labwc/monitors labwc/settings.ini labwc/wallpaper labwc/environment labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini"
 keep() { [ $UPD = 1 ] && [ -e "$CFG/$1" ] && case " $KEEP " in *" $1 "*) return 0 ;; esac; return 1; }
 WP=$(ls extras/wallpaper.* 2>/dev/null | head -1)
 [ $UPD = 1 ] && [ -e "$CFG/labwc/wallpaper" ] && WP=
@@ -109,6 +109,12 @@ copy() {
   sed -e "s|@CFG@|$CFG/labwc|g" -e "s|@HOME@|$HOME|g" -e "s|@WALLPAPER@|${WP:-#24344d}|g" "$1" > "$2"
   if [ -x "$1" ]; then chmod +x "$2"; fi
 }
+# resolucion fijada a mano en autostart (versiones viejas) -> ~/.config/labwc/monitors (Settings > Display)
+if [ ! -e "$CFG/labwc/monitors" ] && grep -qs '^[^#]*wlr-randr --output' "$CFG/labwc/autostart"; then
+  { printf '#!/bin/sh\n# Pantallas de esta compu (Settings > Display). Lo aplica autostart al entrar.\nset -e\n'
+    grep -o 'wlr-randr --output [^;&|>]*' "$CFG/labwc/autostart" | sed 's/ *$//'; } > "$CFG/labwc/monitors"
+  say "Resolucion de pantalla conservada en $CFG/labwc/monitors"
+fi
 find config -type f | while read -r f; do keep "${f#config/}" || copy "$f" "$CFG/${f#config/}"; done
 copy themes/Win/openbox-3/themerc "$HOME/.themes/Win/openbox-3/themerc"
 for f in applications/*.desktop; do copy "$f" "$DATA/applications/${f##*/}"; done

@@ -13,6 +13,7 @@ icons=$(val appearance icon_theme Papirus-Dark)
 cursor=$(val appearance cursor_theme "$(cur XCURSOR_THEME)")
 csize=$(val appearance cursor_size "$(cur XCURSOR_SIZE)"); csize=${csize:-24}
 pos=$(val bar position bottom)
+mpx=$(val appearance menu_px 20)   # texto del menu Inicio, Win+V y apagar (en pixeles, igual en cualquier pantalla)
 layouts=$(val keyboard layouts "$(cur XKB_DEFAULT_LAYOUT)"); layouts=${layouts:-us}
 variants=$(val keyboard variants "$(cur XKB_DEFAULT_VARIANT)")
 o=$(cur XKB_DEFAULT_OPTIONS); o=${o%%,*}
@@ -34,13 +35,15 @@ sed -i '/<libinput>/,/<\/libinput>/c\
   <libinput>\
     <device category="touchpad"><tap>'"$(yn "$tap")"'</tap><naturalScroll>'"$(yn "$nat")"'</naturalScroll><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
     <device category="non-touch"><accelProfile>'"$accel"'</accelProfile><pointerSpeed>'"$speed"'</pointerSpeed></device>\
-    <device category="default"><pointerSpeed>'"$speed"'</pointerSpeed></device>\
+    <device category="default"><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
   </libinput>' "$d/rc.xml"
 
 # ---- fuzzel (Inicio, Win+V, apagar) ----
 f=$d/fuzzel.ini
 [ "$pos" = top ] && a=top-left || a=bottom-left
-sed -i -e "s|^anchor=.*|anchor=$a|" -e "s|^icon-theme=.*|icon-theme=$icons|" -e "s|^selection=.*|selection=${accent}ff|" "$f"
+sed -i -e "s|^anchor=.*|anchor=$a|" -e "s|^icon-theme=.*|icon-theme=$icons|" -e "s|^selection=.*|selection=${accent}ff|" \
+  -e "s|^font=.*|font=Noto Sans:pixelsize=$mpx|" -e "s|^line-height=.*|line-height=$((mpx * 23 / 10))px|" \
+  -e "s|^vertical-pad=.*|vertical-pad=$((mpx * 6 / 10))|" -e "s|^horizontal-pad=.*|horizontal-pad=$((mpx * 7 / 10))|" "$f"
 
 # ---- GTK: solo si no hay KDE (KDE comparte estos archivos y se deja como esta) ----
 if ! command -v plasmashell >/dev/null; then

@@ -70,7 +70,7 @@ Tu configuracion anterior se copia a `~/.config/labwc-ligero-respaldo-FECHA`. Pa
 
 ## Ajustes
 
-Menu Inicio > **Settings** (o clic derecho en el escritorio): color, fondo, iconos, cursor, barra (arriba/abajo, alto, reloj, botones), teclado y touchpad, bloqueo/suspension, avisos, portapapeles y apps predeterminadas. Se guarda en `~/.config/labwc/settings.ini`; no gasta nada cuando esta cerrado.
+Menu Inicio > **Settings** (o clic derecho en el escritorio): color, fondo, iconos, cursor, resolucion y escala de cada pantalla (con vuelta atras automatica a los 15 s, como Windows), tamano del texto del menu, barra (arriba/abajo, alto, reloj, botones), teclado y touchpad, bloqueo/suspension, avisos, portapapeles y apps predeterminadas. Se guarda en `~/.config/labwc/settings.ini`; no gasta nada cuando esta cerrado.
 
 ## Archivos
 

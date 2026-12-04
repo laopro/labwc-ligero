@@ -21,7 +21,7 @@ all: ../bin/labwc-popup ../bin/labwc-shell ../bin/labwc-settings
 # labwc-settings: ajustes graficos (GTK, solo mientras esta abierto)
 ../bin/labwc-settings: settings.c
 	@mkdir -p ../bin
-	$(CC) $(FLAGS) $(shell pkg-config --cflags gtk+-3.0 gio-unix-2.0) $(LINK) $< -o $@ $(shell pkg-config --libs gtk+-3.0 gio-unix-2.0)
+	$(CC) $(FLAGS) $(shell pkg-config --cflags gtk+-3.0 gio-unix-2.0 json-glib-1.0) $(LINK) $< -o $@ $(shell pkg-config --libs gtk+-3.0 gio-unix-2.0 json-glib-1.0)
 
 define proto
 $(1).h: protocol/$(2).xml

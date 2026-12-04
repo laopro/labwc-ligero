@@ -2,6 +2,7 @@
  * Guarda en ~/.config/labwc/settings.ini; la barra lo relee sola y "apply" ajusta labwc, fuzzel y GTK. */
 #include <gtk/gtk.h>
 #include <gio/gdesktopappinfo.h>
+#include <json-glib/json-glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -229,6 +230,162 @@ static GtkWidget *button(GtkWidget *box, const char *title, const char *sub, con
 }
 
 /* ---------- avisos ---------- */
+/* ---------- pantallas (wlr-randr; se guarda en ~/.config/labwc/monitors, propio de cada compu) ---------- */
+typedef struct {
+  char *name, *mode, *old_mode; /* mode: "1920x1080@60.000000" */
+  double scale, old_scale;
+  GtkWidget *mc, *sc;
+} Mon;
+static GPtrArray *mons;
+static guint revert_id;
+static int revert_left;
+static GtkWidget *revert_dlg;
+
+static char *mon_cmd(Mon *m, const char *mode, double scale) {
+  char s[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd(s, sizeof s, "%g", scale);
+  return g_strdup_printf("wlr-randr --output %s --mode %s --scale %s", m->name, mode, s);
+}
+static gboolean mon_set(Mon *m, const char *mode, double scale) {
+  char *c = mon_cmd(m, mode, scale);
+  int st = -1;
+  g_spawn_command_line_sync(c, NULL, NULL, &st, NULL);
+  g_free(c);
+  return st == 0;
+}
+/* reescribe la linea de esta pantalla y deja las demas como estaban */
+static void mon_save(Mon *m) {
+  char *p = g_build_filename(cfg, "monitors", NULL), *old = NULL;
+  GString *s = g_string_new("#!/bin/sh\n# Pantallas de esta compu (Settings > Display). Lo aplica autostart al entrar.\nset -e\n");
+  char *tag = g_strdup_printf("--output %s ", m->name);
+  if (g_file_get_contents(p, &old, NULL, NULL)) {
+    char **l = g_strsplit(old, "\n", -1);
+    for (char **x = l; *x; x++)
+      if (g_str_has_prefix(*x, "wlr-randr ") && !strstr(*x, tag)) g_string_append_printf(s, "%s\n", *x);
+    g_strfreev(l);
+  }
+  char *c = mon_cmd(m, m->mode, m->scale);
+  g_string_append_printf(s, "%s\n", c);
+  g_file_set_contents(p, s->str, -1, NULL);
+  g_free(c); g_free(tag); g_free(old); g_free(p);
+  g_string_free(s, TRUE);
+}
+static void mon_widgets(Mon *m) { /* poner los combos sin disparar otro cambio */
+  g_signal_handlers_block_matched(m->mc, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, m);
+  g_signal_handlers_block_matched(m->sc, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, m);
+  gtk_combo_box_set_active_id(GTK_COMBO_BOX(m->mc), m->mode);
+  char s[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd(s, sizeof s, "%g", m->scale);
+  gtk_combo_box_set_active_id(GTK_COMBO_BOX(m->sc), s);
+  g_signal_handlers_unblock_matched(m->mc, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, m);
+  g_signal_handlers_unblock_matched(m->sc, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, m);
+}
+static void mon_done(Mon *m, gboolean keep) {
+  if (revert_id) { g_source_remove(revert_id); revert_id = 0; }
+  if (revert_dlg) { gtk_widget_destroy(revert_dlg); revert_dlg = NULL; }
+  if (keep) mon_save(m);
+  else {
+    mon_set(m, m->old_mode, m->old_scale);
+    g_free(m->mode); m->mode = g_strdup(m->old_mode); m->scale = m->old_scale;
+  }
+  g_free(m->old_mode); m->old_mode = NULL;
+  mon_widgets(m);
+}
+static gboolean revert_tick(gpointer u) {
+  if (--revert_left <= 0) { revert_id = 0; mon_done(u, FALSE); return G_SOURCE_REMOVE; }
+  gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(revert_dlg), "Going back to the previous settings in %d seconds.", revert_left);
+  return G_SOURCE_CONTINUE;
+}
+static void revert_resp(GtkDialog *d, int r, Mon *m) { mon_done(m, r == GTK_RESPONSE_ACCEPT); }
+static void mon_changed(GtkComboBox *c, Mon *m) {
+  if (m->old_mode) return; /* ya hay una pregunta abierta */
+  const char *mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(m->mc)), *sc = gtk_combo_box_get_active_id(GTK_COMBO_BOX(m->sc));
+  if (!mode || !sc) return;
+  double scale = g_ascii_strtod(sc, NULL);
+  if (!strcmp(mode, m->mode) && scale == m->scale) return;
+  m->old_mode = m->mode; m->old_scale = m->scale;
+  m->mode = g_strdup(mode); m->scale = scale;
+  if (!mon_set(m, mode, scale)) {
+    char *wh = g_strndup(mode, strcspn(mode, "@")); /* misma resolucion, la frecuencia que elija */
+    if (!mon_set(m, wh, scale)) { g_free(wh); mon_done(m, FALSE); return; }
+    g_free(m->mode); m->mode = wh;
+  }
+  /* como en Windows: si la pantalla se queda en negro, vuelve sola */
+  revert_dlg = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(c))), GTK_DIALOG_MODAL, GTK_MESSAGE_QUESTION,
+                                      GTK_BUTTONS_NONE, "Keep these display settings?");
+  gtk_dialog_add_buttons(GTK_DIALOG(revert_dlg), "Revert", GTK_RESPONSE_REJECT, "Keep changes", GTK_RESPONSE_ACCEPT, NULL);
+  gtk_dialog_set_default_response(GTK_DIALOG(revert_dlg), GTK_RESPONSE_REJECT);
+  revert_left = 16;
+  revert_tick(m);
+  g_signal_connect(revert_dlg, "response", G_CALLBACK(revert_resp), m);
+  gtk_widget_show(revert_dlg);
+  revert_id = g_timeout_add_seconds(1, revert_tick, m);
+}
+static void display_page(GtkWidget *box) {
+  char *out = NULL;
+  int st = -1;
+  JsonParser *jp = json_parser_new();
+  if (!g_spawn_command_line_sync("wlr-randr --json", &out, NULL, &st, NULL) || st != 0 || !json_parser_load_from_data(jp, out, -1, NULL) ||
+      !JSON_NODE_HOLDS_ARRAY(json_parser_get_root(jp))) {
+    char *wr = g_find_program_in_path("wlr-randr");
+    GtkWidget *l = gtk_label_new(wr ? "Could not read the displays." : "Install wlr-randr to change the resolution.");
+    gtk_label_set_xalign(GTK_LABEL(l), 0);
+    gtk_box_pack_start(GTK_BOX(box), l, FALSE, FALSE, 0);
+    g_free(wr); g_free(out); g_object_unref(jp);
+    return;
+  }
+  mons = g_ptr_array_new();
+  JsonArray *a = json_node_get_array(json_parser_get_root(jp));
+  for (guint i = 0; i < json_array_get_length(a); i++) {
+    JsonObject *o = json_array_get_object_element(a, i);
+    if (!o || !json_object_get_boolean_member_with_default(o, "enabled", FALSE)) continue;
+    Mon *m = g_new0(Mon, 1);
+    m->name = g_strdup(json_object_get_string_member_with_default(o, "name", "?"));
+    m->scale = json_object_get_double_member_with_default(o, "scale", 1);
+    const char *mk = json_object_get_string_member_with_default(o, "make", ""), *md = json_object_get_string_member_with_default(o, "model", "");
+    char *title = *mk || *md ? g_strdup_printf("%s %s", mk, md) : g_strdup(m->name);
+    section(box, g_strstrip(title));
+    g_free(title);
+    m->mc = gtk_combo_box_text_new();
+    JsonArray *ms = json_object_has_member(o, "modes") ? json_object_get_array_member(o, "modes") : NULL;
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    for (guint j = 0; ms && j < json_array_get_length(ms); j++) {
+      JsonObject *x = json_array_get_object_element(ms, j);
+      int w = json_object_get_int_member_with_default(x, "width", 0), h = json_object_get_int_member_with_default(x, "height", 0);
+      double r = json_object_get_double_member_with_default(x, "refresh", 0);
+      char rs[G_ASCII_DTOSTR_BUF_SIZE];
+      char *id = g_strdup_printf("%dx%d@%s", w, h, g_ascii_formatd(rs, sizeof rs, "%.6f", r));
+      if (!w || g_hash_table_contains(seen, id)) { g_free(id); continue; }
+      gboolean pref = json_object_get_boolean_member_with_default(x, "preferred", FALSE);
+      char *lab = g_strdup_printf("%d × %d, %.0f Hz%s", w, h, r, pref ? " (recommended)" : "");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(m->mc), id, lab);
+      g_free(lab);
+      if (json_object_get_boolean_member_with_default(x, "current", FALSE)) { g_free(m->mode); m->mode = g_strdup(id); }
+      g_hash_table_add(seen, id);
+    }
+    g_hash_table_unref(seen);
+    if (!m->mode) m->mode = g_strdup("");
+    row(box, "Resolution", m->name, m->mc);
+    m->sc = gtk_combo_box_text_new();
+    static const char *const SC[] = {"1", "100%", "1.25", "125%", "1.5", "150%", "1.75", "175%", "2", "200%", NULL};
+    for (int k = 0; SC[k]; k += 2) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(m->sc), SC[k], SC[k + 1]);
+    char s[G_ASCII_DTOSTR_BUF_SIZE];
+    g_ascii_formatd(s, sizeof s, "%g", m->scale);
+    if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(m->sc), s)) {
+      char *pc = g_strdup_printf("%.0f%%", m->scale * 100);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(m->sc), s, pc);
+      g_free(pc);
+    }
+    row(box, "Scale", "Makes text, apps and the taskbar bigger", m->sc);
+    mon_widgets(m);
+    g_signal_connect(m->mc, "changed", G_CALLBACK(mon_changed), m);
+    g_signal_connect(m->sc, "changed", G_CALLBACK(mon_changed), m);
+    g_ptr_array_add(mons, m);
+  }
+  g_free(out);
+  g_object_unref(jp);
+}
+
 static char *dnd_path(void) { return g_build_filename(g_get_user_runtime_dir(), "labwc-dnd", NULL); }
 static void on_dnd(GObject *o, GParamSpec *p) {
   char *f = dnd_path();
@@ -442,6 +599,7 @@ int main(int argc, char **argv) {
   button(b, "Wallpaper", "A picture or a solid color", "Change...", G_CALLBACK(wallpaper));
   section(b, "Text and icons");
   spin(b, "Taskbar text size", "In pixels (default 13)", "appearance", "font_px", 13, 10, 20, FALSE);
+  spin(b, "Start menu text size", "In pixels (default 20)", "appearance", "menu_px", 20, 12, 40, TRUE);
   theme_combo(b, "Icons", "appearance", "icon_theme", "Papirus-Dark", FALSE);
   const char *ec = g_getenv("XCURSOR_THEME");
   theme_combo(b, "Mouse pointer", "appearance", "cursor_theme", ec ? ec : "default", TRUE);
@@ -493,6 +651,10 @@ int main(int argc, char **argv) {
   combo(b, "Sleep after", NULL, "power", "suspend_minutes", "30", FALSE, "0", "Never", "15", "15 minutes", "30", "30 minutes", "60", "1 hour", "120",
         "2 hours", NULL);
 
+  /* Pantallas */
+  b = page(st, "Display", "Display");
+  display_page(b);
+
   /* Notificaciones */
   b = page(st, "Notifications", "Notifications");
   GtkWidget *dnd = gtk_switch_new();
@@ -532,6 +694,7 @@ int main(int argc, char **argv) {
   row(b, "Restore defaults", "Puts every setting back as it came", rb);
 
   gtk_widget_show_all(win);
+  if (argc > 1) gtk_stack_set_visible_child_name(st, argv[1]); /* labwc-settings Display */
   gtk_main();
   if (save_id) { g_source_remove(save_id); do_save(NULL); } /* guardar lo pendiente al cerrar */
   return 0;
