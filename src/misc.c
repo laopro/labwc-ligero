@@ -80,18 +80,98 @@ void wall_reload(void) {
 }
 
 /* ---------- inactividad: bloquear a los 10 min, suspender a los 30 ----------
- * Los videos lo impiden (idle-inhibit). Antes de suspender se bloquea siempre. */
+ * Los videos lo impiden (idle-inhibit, org.freedesktop.ScreenSaver o un reproductor MPRIS sonando). Antes de suspender se bloquea siempre. */
 static const char *const LOCK[] = {"swaylock", "-f", "-c", "1f2228", NULL};
 static int sleep_fd = -1;
 static void lock(void) {
   if (!proc_running("swaylock")) spawn(LOCK, -1);
 }
-static void idled(void *d, struct ext_idle_notification_v1 *n) {
-  if (d) sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Suspend",
-                                  NULL, NULL, "b", 0);
+/* ¿Hay algo reproduciendose? Apps que piden no bloquear (org.freedesktop.ScreenSaver) o un reproductor
+ * MPRIS en "Playing" (Firefox, Chrome, mpv, Spotify...). Solo se pregunta al cumplirse el tiempo. */
+typedef struct Hold { struct Hold *next; uint32_t cookie; char *owner; } Hold;
+static Hold *holds;
+static uint32_t next_cookie = 1;
+static bool media_playing(void) {
+  if (holds) return true;
+  if (!G.user) return false;
+  char **names = NULL;
+  bool playing = false;
+  if (sd_bus_list_names(G.user, &names, NULL) < 0) return false;
+  for (char **n = names; n && *n; n++) {
+    if (!playing && !strncmp(*n, "org.mpris.MediaPlayer2.", 23) && strcmp(*n, "org.mpris.MediaPlayer2.playerctld")) {
+      char *st = NULL;
+      if (sd_bus_get_property_string(G.user, *n, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus", NULL, &st) >= 0)
+        playing = st && !strcmp(st, "Playing");
+      free(st);
+    }
+    free(*n);
+  }
+  free(names);
+  return playing;
+}
+static int m_inhibit(sd_bus_message *m, void *u, sd_bus_error *e) {
+  Hold *h = calloc(1, sizeof *h);
+  h->cookie = next_cookie++;
+  h->owner = strdup(sd_bus_message_get_sender(m) ? sd_bus_message_get_sender(m) : "");
+  h->next = holds; holds = h;
+  return sd_bus_reply_method_return(m, "u", h->cookie);
+}
+static void hold_drop(bool (*match)(Hold *, const void *), const void *k) {
+  for (Hold **p = &holds; *p;)
+    if (match(*p, k)) { Hold *h = *p; *p = h->next; free(h->owner); free(h); }
+    else p = &(*p)->next;
+}
+static bool by_cookie(Hold *h, const void *k) { return h->cookie == *(const uint32_t *)k; }
+static bool by_owner(Hold *h, const void *k) { return !strcmp(h->owner, k); }
+static int m_uninhibit(sd_bus_message *m, void *u, sd_bus_error *e) {
+  uint32_t c = 0;
+  sd_bus_message_read(m, "u", &c);
+  hold_drop(by_cookie, &c);
+  return sd_bus_reply_method_return(m, "");
+}
+static int name_gone(sd_bus_message *m, void *u, sd_bus_error *e) { /* la app se cerro sin avisar */
+  const char *n = NULL, *old = NULL, *nw = NULL;
+  if (holds && sd_bus_message_read(m, "sss", &n, &old, &nw) > 0 && nw && !*nw) hold_drop(by_owner, n);
+  return 0;
+}
+static const sd_bus_vtable SS_VT[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD("Inhibit", "ss", "u", m_inhibit, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("UnInhibit", "u", "", m_uninhibit, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_VTABLE_END};
+static void screensaver_init(void) {
+  if (!G.user) return;
+  sd_bus_add_object_vtable(G.user, NULL, "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", SS_VT, NULL);
+  sd_bus_add_object_vtable(G.user, NULL, "/ScreenSaver", "org.freedesktop.ScreenSaver", SS_VT, NULL);
+  sd_bus_request_name_async(G.user, NULL, "org.freedesktop.ScreenSaver", 0, NULL, NULL);
+  sd_bus_match_signal(G.user, NULL, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged", name_gone, NULL);
+}
+
+/* tiempo cumplido mientras algo se reproduce: no bloquear y volver a mirar cada minuto */
+static sd_event_source *recheck[2];
+static void idle_act(int which) {
+  if (which) sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Suspend",
+                                      NULL, NULL, "b", 0);
   else lock();
 }
-static void resumed(void *d, struct ext_idle_notification_v1 *n) {}
+static int idle_recheck(sd_event_source *s, uint64_t t, void *u) {
+  int which = (int)(intptr_t)u;
+  sd_event_source_unref(s);
+  recheck[which] = NULL;
+  if (media_playing()) recheck[which] = timer_after(60000, idle_recheck, u);
+  else idle_act(which);
+  return 0;
+}
+static void idled(void *d, struct ext_idle_notification_v1 *n) {
+  int which = d != NULL;
+  if (recheck[which]) return;
+  if (media_playing()) recheck[which] = timer_after(60000, idle_recheck, d);
+  else idle_act(which);
+}
+static void resumed(void *d, struct ext_idle_notification_v1 *n) {
+  int which = d != NULL;
+  if (recheck[which]) { sd_event_source_disable_unref(recheck[which]); recheck[which] = NULL; }
+}
 static const struct ext_idle_notification_v1_listener IDLE_EV = {idled, resumed};
 
 static void take_inhibitor(void) {
@@ -132,6 +212,7 @@ void idle_reload(void) { /* minutos de ajustes; 0 = nunca */
   if (idle_lock) ext_idle_notification_v1_destroy(idle_lock);
   if (idle_sleep) ext_idle_notification_v1_destroy(idle_sleep);
   idle_lock = idle_sleep = NULL;
+  resumed(NULL, NULL); resumed((void *)1, NULL);
   if (!G.idle || !G.seat) return;
   if (S.lock_min) {
     idle_lock = ext_idle_notifier_v1_get_idle_notification(G.idle, S.lock_min * 60000, G.seat);
@@ -144,6 +225,7 @@ void idle_reload(void) { /* minutos de ajustes; 0 = nunca */
 }
 void idle_init(void) {
   idle_reload();
+  screensaver_init();
   if (!G.sys) return;
   take_inhibitor();
   sd_bus_match_signal(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
