@@ -1,5 +1,5 @@
 #!/bin/sh
-# Aplica settings.ini a labwc (teclado, touchpad, cursor), fuzzel y GTK. Lo llama labwc-settings.
+# Aplica settings.ini a labwc (teclado, touchpad, cursor) y GTK. Lo llama labwc-settings.
 # La barra (labwc-shell) lee settings.ini por su cuenta en cuanto cambia.
 d=${0%/*} ini=${0%/*}/settings.ini
 get() { awk -v s="[$1]" -v k="$2" '$0==s{f=1;next} /^\[/{f=0} f{i=index($0,"="); if(i && substr($0,1,i-1)==k){print substr($0,i+1); exit}}' "$ini" 2>/dev/null; }
@@ -14,14 +14,11 @@ recof() { awk -v k="$1" '$2==k{h=$1} END{print h}' "$H" 2>/dev/null; }
 mine() { r=$(recof "$1"); [ -z "$r" ] || [ "$r" = "$(hsh "$1")" ]; }   # true si no lo has cambiado a mano
 rec() { mkdir -p "${H%/*}"; touch "$H"; awk -v k="$1" '$2!=k' "$H" > "$H.t"; echo "$(hsh "$1")  $1" >> "$H.t"; mv "$H.t" "$H"; }
 ok_rc=0; mine "$d/rc.xml" && ok_rc=1
-ok_fz=0; mine "$d/fuzzel.ini" && ok_fz=1
 
 accent=$(val appearance accent '#0078d4'); accent=${accent#\#}
 icons=$(val appearance icon_theme Papirus-Dark)
 cursor=$(val appearance cursor_theme "$(cur XCURSOR_THEME)")
 csize=$(val appearance cursor_size "$(cur XCURSOR_SIZE)"); csize=${csize:-24}
-pos=$(val bar position bottom)
-mpx=$(val appearance menu_px 20)   # texto del menu Inicio, Win+V y apagar (en pixeles, igual en cualquier pantalla)
 layouts=$(val keyboard layouts "$(cur XKB_DEFAULT_LAYOUT)"); layouts=${layouts:-us}
 variants=$(val keyboard variants "$(cur XKB_DEFAULT_VARIANT)")
 o=$(cur XKB_DEFAULT_OPTIONS); o=${o%%,*}
@@ -64,13 +61,6 @@ setk osd.window-switcher.style-thumbnail.item.active.bg.color "#353a45"
 setk osd.window-switcher.style-thumbnail.item.active.border.color "#$accent"
 setk osd.window-switcher.style-thumbnail.item.active.border.width 2
 
-# ---- fuzzel (Inicio, Win+V, apagar) ----
-f=$d/fuzzel.ini
-[ "$pos" = top ] && a=top-left || a=bottom-left
-sed -i -e "s|^anchor=.*|anchor=$a|" -e "s|^icon-theme=.*|icon-theme=$icons|" -e "s|^selection=.*|selection=${accent}ff|" \
-  -e "s|^font=.*|font=Noto Sans:pixelsize=$mpx|" -e "s|^line-height=.*|line-height=$((mpx * 23 / 10))px|" \
-  -e "s|^vertical-pad=.*|vertical-pad=$((mpx * 6 / 10))|" -e "s|^horizontal-pad=.*|horizontal-pad=$((mpx * 7 / 10))|" "$f"
-
 # ---- GTK: solo si no hay KDE (KDE comparte estos archivos y se deja como esta) ----
 if ! command -v plasmashell >/dev/null; then
   for v in 3.0 4.0; do
@@ -90,6 +80,5 @@ fi
 
 # ---- recargar labwc (teclado, touchpad, cursor) ----
 [ $ok_rc = 1 ] && rec "$d/rc.xml"
-[ $ok_fz = 1 ] && rec "$d/fuzzel.ini"
 [ -n "${LABWC_PID:-}" ] && labwc --reconfigure 2>/dev/null
 exit 0

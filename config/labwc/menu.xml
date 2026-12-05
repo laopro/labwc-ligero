@@ -5,6 +5,6 @@
   <item label="Task manager"><action name="Execute" command="foot -e btop"/></item>
   <separator/>
   <item label="Settings"><action name="Execute" command="@CFG@/bin/labwc-settings"/></item>
-  <item label="Change wallpaper"><action name="Execute" command="@CFG@/bin/labwc-popup wallpaper"/></item>
+  <item label="Change wallpaper"><action name="Execute" command="@CFG@/bin/labwc-settings wallpaper"/></item>
 </menu>
 </openbox_menu>

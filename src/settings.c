@@ -1,5 +1,5 @@
 /* labwc-settings: ajustes graficos del escritorio. Solo existe mientras esta abierto.
- * Guarda en ~/.config/labwc/settings.ini; la barra lo relee sola y "apply" ajusta labwc, fuzzel y GTK. */
+ * Guarda en ~/.config/labwc/settings.ini; la barra lo relee sola y "apply" ajusta labwc y GTK. */
 #include <gtk/gtk.h>
 #include <gio/gdesktopappinfo.h>
 #include <json-glib/json-glib.h>
@@ -211,11 +211,86 @@ static void run(const char *cmd) {
   if (g_shell_parse_argv(cmd, NULL, &v, NULL)) g_spawn_async(NULL, v, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
   g_strfreev(v);
 }
-static void wallpaper(GtkButton *b, gpointer u) {
-  char *p = g_build_filename(cfg, "bin", "labwc-popup", NULL), *c = g_strdup_printf("'%s' wallpaper", p);
-  run(c);
-  g_free(p); g_free(c);
+/* ---------- fondo ---------- */
+static void wallpaper_dialog(void) {
+  GtkWidget *d = gtk_file_chooser_dialog_new("Choose wallpaper", NULL, GTK_FILE_CHOOSER_ACTION_OPEN,
+                                             "Solid color...", 1, "Cancel", GTK_RESPONSE_CANCEL, "Set as wallpaper", GTK_RESPONSE_ACCEPT, NULL);
+  GtkFileFilter *f = gtk_file_filter_new();
+  gtk_file_filter_set_name(f, "Pictures"); /* los que sabe leer labwc-shell */
+  for (const char *const *e = (const char *const[]){"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.PNG", "*.JPG", "*.JPEG", NULL}; *e; e++) gtk_file_filter_add_pattern(f, *e);
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(d), f);
+  const char *pics = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);
+  if (pics) gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(d), pics);
+  gtk_file_chooser_add_shortcut_folder(GTK_FILE_CHOOSER(d), "/usr/share/wallpapers", NULL);
+  gtk_window_set_default_size(GTK_WINDOW(d), 800, 520);
+  int r = gtk_dialog_run(GTK_DIALOG(d));
+  if (r == 1) { /* color liso: casi no gasta memoria */
+    gtk_widget_hide(d);
+    GtkWidget *c = gtk_color_chooser_dialog_new("Wallpaper color", NULL);
+    gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(c), FALSE);
+    if (gtk_dialog_run(GTK_DIALOG(c)) == GTK_RESPONSE_OK) {
+      GdkRGBA rgba; gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(c), &rgba);
+      char *v = g_strdup_printf("#%02x%02x%02x", (int)(rgba.red * 255 + .5), (int)(rgba.green * 255 + .5), (int)(rgba.blue * 255 + .5));
+      char *cfg = g_build_filename(g_get_user_config_dir(), "labwc", "wallpaper", NULL);
+      g_file_set_contents(cfg, v, -1, NULL); g_free(cfg); g_free(v);
+    }
+    return;
+  }
+  if (r == GTK_RESPONSE_ACCEPT) {
+    char *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
+    char *cfg = g_build_filename(g_get_user_config_dir(), "labwc", "wallpaper", NULL);
+    if (path) g_file_set_contents(cfg, path, -1, NULL);
+    g_free(cfg); g_free(path);
+  }
+  }
+
+static void wallpaper(GtkButton *b, gpointer u) { wallpaper_dialog(); }
+/* ---------- que compartir (OBS, videollamadas) ----------
+ * xdg-desktop-portal-wlr manda una linea por pantalla o ventana; se devuelve la elegida tal cual. */
+static void share_pick(GtkListBox *l, GtkListBoxRow *r, GtkDialog *d) { gtk_dialog_response(d, gtk_list_box_row_get_index(r) + 1); }
+static void share_dialog(void) {
+  GPtrArray *a = g_ptr_array_new_with_free_func(g_free);
+  char b[1024];
+  while (fgets(b, sizeof b, stdin)) {
+    b[strcspn(b, "\n")] = 0;
+    if (*b) g_ptr_array_add(a, g_strdup(b));
+  }
+  if (a->len == 1) puts(a->pdata[0]); /* solo hay una opcion: sin preguntar */
+  if (a->len < 2) return;
+  GtkWidget *d = gtk_dialog_new_with_buttons("Share your screen", NULL, 0, "Cancel", GTK_RESPONSE_CANCEL, NULL);
+  GtkWidget *l = gtk_list_box_new(), *sw = gtk_scrolled_window_new(NULL, NULL);
+  gtk_list_box_set_selection_mode(GTK_LIST_BOX(l), GTK_SELECTION_NONE);
+  for (guint i = 0; i < a->len; i++) {
+    const char *s = a->pdata[i];
+    gboolean win = g_str_has_prefix(s, "Window: "), mon = g_str_has_prefix(s, "Monitor: ");
+    char *name = g_strdup(win ? s + 8 : mon ? s + 9 : s);
+    char *p = win ? g_strrstr(name, " (") : NULL; /* el identificador interno no se muestra */
+    if (p) *p = 0;
+    GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *t = gtk_label_new(name);
+    gtk_label_set_xalign(GTK_LABEL(t), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(t), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(t), 50);
+    gtk_box_pack_start(GTK_BOX(h), gtk_image_new_from_icon_name(win ? "window-new" : "video-display", GTK_ICON_SIZE_DND), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(h), t, TRUE, TRUE, 0);
+    g_object_set(h, "margin", 10, NULL);
+    gtk_container_add(GTK_CONTAINER(l), h);
+    g_free(name);
+  }
+  g_signal_connect(l, "row-activated", G_CALLBACK(share_pick), d);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sw), TRUE);
+  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sw), 420);
+  gtk_container_add(GTK_CONTAINER(sw), l);
+  gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))), sw, TRUE, TRUE, 0);
+  gtk_window_set_default_size(GTK_WINDOW(d), 460, -1);
+  gtk_window_set_position(GTK_WINDOW(d), GTK_WIN_POS_CENTER);
+  gtk_widget_show_all(d);
+  gtk_widget_grab_focus(GTK_WIDGET(gtk_list_box_get_row_at_index(GTK_LIST_BOX(l), 0)));
+  int r = gtk_dialog_run(GTK_DIALOG(d));
+  if (r > 0 && r <= (int)a->len) puts(a->pdata[r - 1]);
 }
+
 static void update_now(void) {
   char *cmd = g_build_filename(g_get_home_dir(), ".local/bin/labwc-ligero", NULL);
   const char *v[] = {"foot", "-T", "Update", "sh", "-c", "\"$0\" update; echo; printf 'Press Enter to close'; read x", cmd, NULL};
@@ -782,6 +857,17 @@ static const char *CSS =
 int main(int argc, char **argv) {
   g_set_prgname("labwc-settings");
   gtk_init(&argc, &argv);
+  if (argc > 1 && !strcmp(argv[1], "share")) { /* lo llama el portal de captura de pantalla */
+    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
+    share_dialog();
+    return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "wallpaper")) { /* solo el selector de fondo (menu del escritorio) */
+    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
+    cfg = g_build_filename(g_get_user_config_dir(), "labwc", NULL);
+    wallpaper_dialog();
+    return 0;
+  }
   cfg = g_build_filename(g_get_user_config_dir(), "labwc", NULL);
   ini_path = g_build_filename(cfg, "settings.ini", NULL);
   kf = g_key_file_new();

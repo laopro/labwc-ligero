@@ -1,7 +1,6 @@
 # compila los programas propios: make -C ~/.config/labwc/src
 # labwc-shell: barra, ventanas, bandeja, avisos, fondo, automontaje, inactividad y portapapeles (sin GTK)
-# labwc-popup: paneles de Wi-Fi, Bluetooth, sonido, bateria y avisos (GTK, solo mientras estan abiertos)
-PKGS = gtk+-3.0 gtk-layer-shell-0 libpulse-mainloop-glib json-glib-1.0 gio-unix-2.0
+PKGS = gtk+-3.0 json-glib-1.0 gio-unix-2.0
 SPKGS = wayland-client pixman-1 libsystemd xkbcommon
 FLAGS = -O2 -flto -pipe -Wall -Wno-unused-parameter -Wno-deprecated-declarations
 LINK = -s -Wl,-O1,--as-needed
@@ -12,16 +11,12 @@ GEN_H = $(foreach p,$(PROTOS),$(word 1,$(subst :, ,$(p))).h)
 GEN_C = $(GEN_H:.h=.c)
 SRC = main.c conf.c draw.c bar.c tray.c notify.c mount.c misc.c pane.c launcher.c screens.c
 
-all: ../bin/labwc-popup ../bin/labwc-shell ../bin/labwc-settings
-
-../bin/labwc-popup: popup.c settings.h
-	@mkdir -p ../bin
-	$(CC) $(FLAGS) $(shell pkg-config --cflags $(PKGS)) $(LINK) $< -o $@ $(shell pkg-config --libs $(PKGS))
+all: ../bin/labwc-shell ../bin/labwc-settings
 
 # labwc-settings: ajustes graficos (GTK, solo mientras esta abierto)
 ../bin/labwc-settings: settings.c
 	@mkdir -p ../bin
-	$(CC) $(FLAGS) $(shell pkg-config --cflags gtk+-3.0 gio-unix-2.0 json-glib-1.0) $(LINK) $< -o $@ $(shell pkg-config --libs gtk+-3.0 gio-unix-2.0 json-glib-1.0)
+	$(CC) $(FLAGS) $(shell pkg-config --cflags $(PKGS)) $(LINK) $< -o $@ $(shell pkg-config --libs $(PKGS))
 
 define proto
 $(1).h: protocol/$(2).xml

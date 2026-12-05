@@ -45,7 +45,7 @@ y desde ahi ya solo `labwc-ligero update`.
 
 **Distros:** Arch y derivadas (CachyOS, EndeavourOS, Manjaro) completas. Fedora 41+ y
 Debian 13 / Ubuntu 25.04+ deberian funcionar; si falta algun paquete el instalador lo avisa y sigue.
-Distros viejas (Debian 12, Ubuntu 22.04/24.04) traen labwc/fuzzel demasiado viejos.
+Distros viejas (Debian 12, Ubuntu 22.04/24.04) traen labwc demasiado viejos.
 
 Tu configuracion anterior se copia a `~/.config/labwc-ligero-respaldo-FECHA`. Para quitarlo: `./uninstall.sh`.
 
@@ -55,7 +55,7 @@ Tu configuracion anterior se copia a `~/.config/labwc-ligero-respaldo-FECHA`. Pa
 |---|---|
 | Barra | Inicio, ventanas abiertas con menu de clic derecho, bandeja, unidades USB, wifi, bluetooth, volumen, teclado, bateria, reloj, apagar, notificaciones, mostrar escritorio |
 | Paneles | Wi-Fi, Bluetooth, sonido (salida/entrada), bateria + brillo + perfil, notificaciones: dentro de la barra, en C, sin abrir programas |
-| Menus | Inicio con buscador (las apps mas usadas primero), energia y Win+V con miniaturas: tambien dentro de la barra (fuzzel queda de respaldo) |
+| Menus | Inicio con buscador (las apps mas usadas primero), energia y Win+V con miniaturas: tambien dentro de la barra |
 | Alt+Tab | Cuadros horizontales con vista de la ventana, icono y nombre de la app |
 | Escritorio | Fondo (imagen o color), clic derecho: terminal, administrador de tareas, cambiar fondo |
 | Discos | Montaje automatico de USB y particiones; Windows con inicio rapido se abre en solo lectura |

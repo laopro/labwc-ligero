@@ -1,5 +1,5 @@
 [screencast]
-# elegir pantalla con el mismo menu del entorno; con un solo monitor se elige solo
+# al compartir pantalla (OBS, videollamadas) sale una lista de pantallas y ventanas; si solo hay una se elige sola
 chooser_type=dmenu
-chooser_cmd=fuzzel --config @CFG@/fuzzel.ini --dmenu --auto-select --hide-prompt --mesg="Screen to share" --lines=4
+chooser_cmd=@CFG@/bin/labwc-settings share
 max_fps=60

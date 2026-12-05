@@ -30,6 +30,8 @@
     <keybind key="XF86AudioNext"><action name="Execute" command="playerctl next"/></keybind>
     <keybind key="XF86AudioPrev"><action name="Execute" command="playerctl previous"/></keybind>
     <keybind key="W-v"><action name="Execute" command="@CFG@/clip"/></keybind>
+    <!-- Win+Espacio cambia el idioma del teclado (xkb); esto solo avisa a la barra -->
+    <keybind key="W-space"><action name="Execute" command="@CFG@/panel layout"/></keybind>
     <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
     <keybind key="W-Up"><action name="If"><query tiled="any"/><then><action name="SnapToEdge" direction="up" combine="yes"/></then><else><action name="Maximize"/></else></action></keybind>
     <keybind key="W-Down"><action name="If"><query maximized="yes"/><then><action name="UnMaximize"/></then><else><action name="If"><query tiled="any"/><then><action name="SnapToEdge" direction="down" combine="yes"/></then><else><action name="Iconify"/></else></action></else></action></keybind>

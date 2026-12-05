@@ -600,16 +600,25 @@ static int on_post(sd_event_source *s, void *u) {
   if (wl_display_flush(G.dpy) < 0 && errno != EAGAIN) sd_event_exit(G.ev, 0);
   return 0;
 }
-static uint64_t next_second(void) {
+/* la barra despierta al cambiar el minuto; cada segundo solo si hay que vigilar el idioma del teclado */
+static sd_event_source *tick;
+static uint64_t next_tick(void) {
   uint64_t now;
   sd_event_now(G.ev, CLOCK_REALTIME, &now);
-  return (now / 1000000 + 1) * 1000000;
+  uint64_t step = bar_needs_seconds() ? 1000000 : 60000000;
+  return (now / step + 1) * step;
 }
 static int on_tick(sd_event_source *s, uint64_t t, void *u) {
   bar_tick();
-  sd_event_source_set_time(s, next_second());
+  sd_event_source_set_time(s, next_tick());
   sd_event_source_set_enabled(s, SD_EVENT_ON);
   return 0;
+}
+void tick_now(void) {
+  if (!tick) return;
+  bar_tick();
+  sd_event_source_set_time(tick, next_tick());
+  sd_event_source_set_enabled(tick, SD_EVENT_ON);
 }
 static int on_runtime(sd_event_source *s, const struct inotify_event *e, void *u) {
   if (e->len && !strcmp(e->name, "labwc-bar-up")) bar_flag_changed();
@@ -617,7 +626,7 @@ static int on_runtime(sd_event_source *s, const struct inotify_event *e, void *u
 }
 static int on_config(sd_event_source *s, const struct inotify_event *e, void *u) {
   if (e->len && !strcmp(e->name, "wallpaper")) wall_reload();
-  if (e->len && !strcmp(e->name, "settings.ini")) settings_load();
+  if (e->len && !strcmp(e->name, "settings.ini")) { settings_load(); tick_now(); }
   return 0;
 }
 static int on_quit(sd_event_source *s, const struct signalfd_siginfo *si, void *u) {
@@ -685,8 +694,7 @@ int main(void) {
 
   sd_event_add_io(G.ev, NULL, wl_display_get_fd(G.dpy), EPOLLIN, on_wayland, NULL);
   sd_event_add_post(G.ev, NULL, on_post, NULL);
-  sd_event_source *tick;
-  sd_event_add_time(G.ev, &tick, CLOCK_REALTIME, next_second(), 20000, on_tick, NULL);
+  sd_event_add_time(G.ev, &tick, CLOCK_REALTIME, next_tick(), 20000, on_tick, NULL);
   sd_event_source_set_enabled(tick, SD_EVENT_ON);
   sd_event_add_signal(G.ev, NULL, SIGCHLD, on_sigchld, NULL);
   fifo_init();

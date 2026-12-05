@@ -1,38 +1,6 @@
 #!/bin/sh
-# uso: panel menu|start|power|shutdown (fuzzel)  |  wifi|bt|bat|vol|notif (labwc-popup, en C)  |  close
-# Solo hay un menu a la vez y nada queda en memoria al cerrarlo.
-# labwc-shell hace todo esto por dentro (en C, sin abrir programas): se le manda la orden.
-# Si no esta corriendo, se usa fuzzel como respaldo.
+# uso: panel menu|start|power|shutdown|clip|close
+# Los menus los dibuja labwc-shell (en C, sin abrir programas): aqui solo se le manda la orden.
 fifo="${XDG_RUNTIME_DIR:-/tmp}/labwc-shell.fifo"
-if [ -p "$fifo" ] && pgrep -x labwc-shell >/dev/null; then printf '%s\n' "${1:-close}" > "$fifo"; exit 0; fi
-f="${XDG_RUNTIME_DIR:-/tmp}/labwc-menu" new=$1 dir=${0%/*}
-if pkill -x 'fuzzel|labwc-popup'; then
-  read -r old 2>/dev/null < "$f"
-  # la tecla Win ("menu") y repetir el mismo boton solo cierran
-  [ "$new" = menu ] || [ "$new" = "$old" ] && exit 0
-fi
-[ "$new" = close ] && exit 0
-[ "$new" = menu ] && new=start
-echo "$new" > "$f"
-# la bandera sube la barra por encima de las ventanas en pantalla completa mientras dura el menu
-up="${XDG_RUNTIME_DIR:-/tmp}/labwc-bar-up"
-pa=bottom-right; grep -qs "^position=top" "$dir/settings.ini" && pa=top-right
-echo $$ > "$up"
-case $new in
-  start) fuzzel --config "$dir/fuzzel.ini" ;;
-  wifi|bt|bat|vol|notif) "$dir/bin/labwc-popup" "$new" ;;
-  power|shutdown)
-    # Alt+F4 en el escritorio: en el centro y con "Shut down" ya elegido, como Windows
-    m=Power sel=Lock; [ "$new" = shutdown ] && pa=center m="What do you want to do?" sel="Shut down"
-    n=$(printf 'Lock\0icon\037system-lock-screen\nSuspend\0icon\037system-suspend\nLog out\0icon\037system-log-out\nRestart\0icon\037system-reboot\nShut down\0icon\037system-shutdown\n' |
-      fuzzel --config "$dir/fuzzel.ini" --dmenu --index --anchor=$pa --width=30 --hide-prompt --mesg="$m" --select="$sel" --lines=5)
-    case $n in
-      0) swaylock -f -c 1f2228 ;;
-      1) systemctl suspend ;;
-      2) if pgrep -x dwl >/dev/null; then pkill -x dwl; else labwc --exit; fi ;;
-      3) systemctl reboot ;;
-      4) systemctl poweroff ;;
-    esac ;;
-esac
-read -r owner 2>/dev/null < "$up"
-[ "$owner" = $$ ] && rm -f "$up"
+[ -p "$fifo" ] && pgrep -x labwc-shell >/dev/null || exit 0
+printf '%s\n' "${1:-close}" > "$fifo"

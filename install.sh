@@ -22,14 +22,14 @@ if command -v sudo >/dev/null; then SUDO=sudo; elif command -v doas >/dev/null; 
 root() { if [ -n "$SUDO" ]; then echo "+ $SUDO $*" >> "$LOG"; $SUDO "$@" </dev/tty 2>>"$LOG"; else su -c "$*" </dev/tty; fi; }
 
 # ---------- paquetes ----------
-CORE="labwc fuzzel foot swaylock grim slurp wl-clipboard wlr-randr"
+CORE="labwc foot swaylock grim slurp wl-clipboard wlr-randr"
 if [ $PKGS = 1 ]; then
   if command -v pacman >/dev/null; then
     PM=pacman
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
       networkmanager bluez bluez-utils pipewire wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme noto-fonts xdg-user-dirs swappy bluetui
-      base-devel pkgconf gtk3 gtk-layer-shell libpulse json-glib wayland fcft pixman systemd-libs libxkbcommon"
+      base-devel pkgconf gtk3 libpulse json-glib wayland fcft pixman systemd-libs libxkbcommon"
     # pipewire-pulse choca con pulseaudio: solo si no esta pulseaudio
     pacman -Qq pulseaudio >/dev/null 2>&1 || LIST="$LIST pipewire-pulse"
     got() { pacman -Qq "$1" >/dev/null 2>&1 || pacman -Qqg "$1" >/dev/null 2>&1; }
@@ -52,22 +52,22 @@ if [ $PKGS = 1 ]; then
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
       NetworkManager-tui bluez pipewire-pulseaudio wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
-      gcc make pkgconf-pkg-config gtk3-devel gtk-layer-shell-devel pulseaudio-libs-devel json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel"
+      gcc make pkgconf-pkg-config gtk3-devel pulseaudio-utils json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel"
     got() { rpm -q "$1" >/dev/null 2>&1; }
     have() { dnf -q list "$1" >/dev/null 2>&1; }
     inst() { root dnf install -y "$@"; }
   elif command -v apt-get >/dev/null; then
     PM=apt
-    LIST="labwc fuzzel foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
+    LIST="labwc foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
       pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr
       xdg-desktop-portal-gtk udisks2 gvfs polkitd upower power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
-      build-essential pkg-config libgtk-3-dev libgtk-layer-shell-dev libpulse-dev libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev libgtk-3-bin"
+      build-essential pkg-config libgtk-3-dev pulseaudio-utils libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev libgtk-3-bin"
     got() { dpkg -s "$1" >/dev/null 2>&1; }
     [ $UPD = 1 ] || root apt-get update >/dev/null
     have() { apt-cache show "$1" >/dev/null 2>&1; }
     inst() { root apt-get install -y --no-install-recommends "$@"; }
   else
-    PM=none; warn "No reconozco tu gestor de paquetes: instala a mano $CORE y las librerias de desarrollo de gtk3, gtk-layer-shell, libpulse, json-glib, wayland, fcft, pixman y libsystemd"
+    PM=none; warn "No reconozco tu gestor de paquetes: instala a mano $CORE y las librerias de desarrollo de gtk3, json-glib, wayland, fcft, pixman y libsystemd"
   fi
   if [ "$PM" != none ]; then
     say "Revisando paquetes..."
@@ -84,10 +84,10 @@ if [ $PKGS = 1 ]; then
     fi
   fi
 fi
-for p in labwc fuzzel foot; do command -v $p >/dev/null || die "Falta $p (no se pudo instalar)."; done
+for p in labwc foot; do command -v $p >/dev/null || die "Falta $p (no se pudo instalar)."; done
 for p in cc make pkg-config wayland-scanner; do command -v $p >/dev/null || die "Falta $p para compilar."; done
-pkg-config --exists gtk+-3.0 gtk-layer-shell-0 libpulse-mainloop-glib json-glib-1.0 wayland-client pixman-1 libsystemd xkbcommon || die "Faltan librerias de desarrollo (gtk3, gtk-layer-shell, libpulse, json-glib, wayland, pixman, libsystemd)."
-[ -f /usr/include/fcft/fcft.h ] || die "Falta fcft (libreria de texto de foot y fuzzel) con sus cabeceras."
+pkg-config --exists gtk+-3.0 json-glib-1.0 wayland-client pixman-1 libsystemd xkbcommon || die "Faltan librerias de desarrollo (gtk3, json-glib, wayland, pixman, libsystemd)."
+[ -f /usr/include/fcft/fcft.h ] || die "Falta fcft (libreria de texto de foot y de la barra) con sus cabeceras."
 
 # ---------- respaldo ----------
 B="$CFG/labwc-ligero-respaldo-$(date +%Y%m%d-%H%M%S)"
@@ -129,7 +129,7 @@ WP=$(ls extras/wallpaper.* 2>/dev/null | head -1)
 if [ -n "$WP" ]; then mkdir -p "$DATA/labwc-ligero"; cp "$WP" "$DATA/labwc-ligero/"; WP="$DATA/labwc-ligero/${WP##*/}"; fi
 # resolucion fijada a mano en autostart (versiones viejas) -> ~/.config/labwc/monitors (Settings > Display)
 if [ ! -e "$CFG/labwc/monitors" ] && grep -qs '^[^#]*wlr-randr --output' "$CFG/labwc/autostart"; then
-  { printf '#!/bin/sh\n# Pantallas de esta compu (Settings > Display). Lo aplica autostart al entrar.\nset -e\n'
+  { printf '#!/bin/sh\n# Pantallas de esta compu (Settings > Display). La barra aplica cada linea al conectarse esa pantalla.\n'
     grep -o 'wlr-randr --output [^;&|>]*' "$CFG/labwc/autostart" | sed 's/ *$//'; } > "$CFG/labwc/monitors"
   say "Resolucion de pantalla conservada en $CFG/labwc/monitors"
 fi
@@ -194,9 +194,15 @@ else
   run make -C "$CFG/labwc/src" -B || die "No compilo (detalles en el registro)."
   SRC_WROTE=1
 fi
-[ -x "$CFG/labwc/bin/labwc-popup" ] && [ -x "$CFG/labwc/bin/labwc-shell" ] && [ -x "$CFG/labwc/bin/labwc-settings" ] || die "No se generaron los programas."
+[ -x "$CFG/labwc/bin/labwc-shell" ] && [ -x "$CFG/labwc/bin/labwc-settings" ] || die "No se generaron los programas."
 
-# ---------- aplicar ajustes (teclado, raton, fuzzel, GTK) ----------
+# restos de versiones anteriores: paneles GTK y fuzzel ya no se usan (tu fuzzel.ini solo se borra si no lo cambiaste)
+rm -f "$CFG/labwc/bin/labwc-popup" "$CFG/labwc/src/popup.c" "$CFG/labwc/src/settings.h"
+fz="$CFG/labwc/fuzzel.ini"
+[ -f "$fz" ] && [ "$(hash "$fz")" = "$(recorded "$fz")" ] && rm -f "$fz"
+if grep -qs 'bin/labwc-popup wallpaper' "$CFG/labwc/menu.xml"; then sed -i 's|bin/labwc-popup wallpaper|bin/labwc-settings wallpaper|' "$CFG/labwc/menu.xml"; fi
+
+# ---------- aplicar ajustes (teclado, raton, GTK) ----------
 "$CFG/labwc/apply" >/dev/null 2>&1 || true
 
 # ---------- sistema ----------

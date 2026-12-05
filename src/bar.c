@@ -401,7 +401,11 @@ static void vol_got(const char *out, int st, void *u) {
 }
 void bar_refresh_volume(void) {
   /* sin servidor de sonido en marcha no se arranca uno solo para leer el volumen */
-  if (!proc_running("pipewire") && !proc_running("pulseaudio")) { bar_set_volume(-1, 0); return; }
+  /* basta mirar su socket: recorrer /proc cada vez costaba cientos de lecturas */
+  char *pw = path_join(G.rt, "pipewire-0"), *pa = path_join(G.rt, "pulse/native");
+  bool server = !access(pw, F_OK) || !access(pa, F_OK);
+  free(pw); free(pa);
+  if (!server) { bar_set_volume(-1, 0); return; }
   const char *a[] = {"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@", NULL};
   capture(a, vol_got, NULL);
 }
@@ -441,15 +445,23 @@ static void refresh_layout(void) {
   const char *s = nlayouts > 1 ? layouts[second ? 1 : 0] : "";
   if (strcmp(s, layout_s)) { snprintf(layout_s, sizeof layout_s, "%s", s); bar_dirty_all(); }
 }
+static bool layout_told; /* Win+Espacio avisa por el fifo ("panel layout"): no hace falta mirar cada segundo */
+bool bar_needs_seconds(void) { return nlayouts > 1 && S.show_layout && !layout_told; }
+static int layout_later(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  refresh_layout();
+  return 0;
+}
+void bar_layout_changed(void) { timer_after(150, layout_later, NULL); }
 void bar_tick(void) {
-  static int n;
   time_t t = time(NULL);
   char s[64];
   const char *fmt = S.clock24 ? (S.show_date ? "%H:%M  %d/%m/%Y" : "%H:%M") : (S.show_date ? "%I:%M %p  %d/%m/%Y" : "%I:%M %p");
   strftime(s, sizeof s, fmt, localtime(&t));
   if (strcmp(s, clock_s)) { snprintf(clock_s, sizeof clock_s, "%s", s); bar_dirty_all(); }
   refresh_layout();
-  if (n++ % 60 == 0) { bar_refresh_battery(); bar_refresh_net(); bar_refresh_volume(); }
+  static time_t last;
+  if (t - last >= 60 || t < last) { last = t - t % 60; bar_refresh_battery(); bar_refresh_net(); bar_refresh_volume(); }
 }
 
 /* cambios de red (rtnetlink) y de bateria/cargador (uevent): se actualiza al momento */
@@ -462,11 +474,16 @@ static int debounced(sd_event_source *s, uint64_t t, void *u) {
   return 0;
 }
 static int on_netlink(sd_event_source *s, int fd, uint32_t ev, void *u) {
-  char b[8192];
+  char b[8192] __attribute__((aligned(4)));
   bool hit = false;
   ssize_t k;
-  while ((k = recv(fd, b, sizeof b, MSG_DONTWAIT)) > 0)
-    hit |= !u || memmem(b, k, "SUBSYSTEM=power_supply", 22) != NULL;
+  while ((k = recv(fd, b, sizeof b, MSG_DONTWAIT)) > 0) {
+    if (u) { hit |= memmem(b, k, "SUBSYSTEM=power_supply", 22) != NULL; continue; }
+    /* el Wi-Fi avisa a cada rato (busquedas, senal) sin que la conexion cambie: eso se ignora */
+    int len = k;
+    for (struct nlmsghdr *h = (struct nlmsghdr *)b; NLMSG_OK(h, len); h = NLMSG_NEXT(h, len))
+      hit |= h->nlmsg_type != RTM_NEWLINK || ((struct ifinfomsg *)NLMSG_DATA(h))->ifi_change != 0;
+  }
   if (hit && !debounce) debounce = timer_after(700, debounced, NULL);
   return 0;
 }
@@ -488,6 +505,11 @@ void tasks_init(void) {
     layouts[nlayouts++] = u;
   }
   free(ls);
+  const char *opt = getenv("XKB_DEFAULT_OPTIONS");
+  char *p_rc = path_join(G.cfg, "rc.xml"), *rc = read_file(p_rc, NULL);
+  layout_told = opt && strstr(opt, "grp:win_space_toggle") && rc && strstr(rc, "panel layout");
+  free(rc);
+  free(p_rc);
   DIR *d = opendir("/sys/class/leds");
   struct dirent *e;
   while (d && (e = readdir(d)) && nleds < 8)
