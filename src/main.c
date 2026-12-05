@@ -279,6 +279,18 @@ static const struct zwlr_layer_surface_v1_listener LS_EV = {ls_configure, ls_clo
 
 void surf_init(Surf *f) { memset(f, 0, sizeof *f); wl_list_init(&f->link); }
 
+/* superficies sin pantalla fija (menu Inicio, avisos): usar la escala de la pantalla donde caen */
+static void s_enter(void *d, struct wl_surface *s, struct wl_output *wo) {
+  Surf *f = d;
+  Output *o;
+  wl_list_for_each(o, &G.outputs, link) if (o->wl == wo) {
+    f->out = o;
+    if (f->scale != o->scale) { f->scale = o->scale; f->dirty = true; }
+  }
+}
+static void s_leave(void *d, struct wl_surface *s, struct wl_output *wo) {}
+static const struct wl_surface_listener SURF_EV = {s_enter, s_leave};
+
 static int out_scale(Output *o) {
   if (o) return o->scale;
   Output *x;
@@ -290,7 +302,7 @@ void surf_layer(Surf *f, Output *o, uint32_t layer, uint32_t anchor, int w, int 
   f->out = o;
   f->scale = out_scale(o);
   f->s = wl_compositor_create_surface(G.comp);
-  wl_surface_set_user_data(f->s, f);
+  wl_surface_add_listener(f->s, &SURF_EV, f);
   f->ls = zwlr_layer_shell_v1_get_layer_surface(G.layer, f->s, o ? o->wl : NULL, layer, ns);
   zwlr_layer_surface_v1_set_anchor(f->ls, anchor);
   zwlr_layer_surface_v1_set_size(f->ls, w, h);
@@ -511,7 +523,9 @@ static void o_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32
 static void o_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r) {}
 static void o_done(void *d, struct wl_output *wo) {
   Output *o = d;
-  if (!o->bar.s) { wall_create(o); bar_create(o); }
+  if (!o->wall.s) wall_create(o);
+  screens_changed();
+  if (!o->bar.s) bar_create(o);
   else if (o->bar.scale != o->scale) {
     o->bar.scale = o->scale; o->bar.dirty = true;
     o->wall.scale = o->scale;
@@ -519,7 +533,7 @@ static void o_done(void *d, struct wl_output *wo) {
   }
 }
 static void o_scale(void *d, struct wl_output *wo, int32_t s) { ((Output *)d)->scale = s; }
-static void o_name(void *d, struct wl_output *o, const char *n) {}
+static void o_name(void *d, struct wl_output *o, const char *n) { snprintf(((Output *)d)->conn, sizeof ((Output *)d)->conn, "%s", n); }
 static void o_desc(void *d, struct wl_output *o, const char *n) {}
 static const struct wl_output_listener OUT_EV = {o_geometry, o_mode, o_done, o_scale, o_name, o_desc};
 
@@ -551,13 +565,19 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 static void global_remove(void *d, struct wl_registry *r, uint32_t name) {
   Output *o, *t;
   wl_list_for_each_safe(o, t, &G.outputs, link) if (o->name == name) {
+    /* cerrar lo abierto antes de destruir la barra de la que cuelga */
     menu_close();
+    pane_close();
+    launcher_close();
     bar_destroy(o);
     if (o->wall.data) wp_viewport_destroy(o->wall.data);
     surf_destroy(&o->wall);
     wl_output_release(o->wl);
+    Surf *f;
+    wl_list_for_each(f, &G.surfs, link) if (f->out == o) f->out = NULL;
     wl_list_remove(&o->link);
     free(o);
+    screens_changed();
   }
 }
 static const struct wl_registry_listener REG_EV = {global, global_remove};
@@ -569,7 +589,8 @@ void bar_dirty_all(void) {
 
 /* ---------- bucle ---------- */
 static int on_wayland(sd_event_source *s, int fd, uint32_t ev, void *u) {
-  if ((ev & (EPOLLERR | EPOLLHUP)) || wl_display_dispatch(G.dpy) < 0) sd_event_exit(G.ev, 0);
+  /* error de protocolo = fallo nuestro: salir con 1 para que el vigilante reabra; compositor cerrado = 0 */
+  if ((ev & (EPOLLERR | EPOLLHUP)) || wl_display_dispatch(G.dpy) < 0) sd_event_exit(G.ev, wl_display_get_error(G.dpy) == EPROTO);
   return 0;
 }
 static int on_post(sd_event_source *s, void *u) {
@@ -659,6 +680,7 @@ int main(void) {
   if (G.sys) mount_init();
   idle_init();
   clip_init();
+  screens_init();
   wl_display_roundtrip(G.dpy); /* pantallas: crea barra y fondo en cada una */
 
   sd_event_add_io(G.ev, NULL, wl_display_get_fd(G.dpy), EPOLLIN, on_wayland, NULL);
@@ -675,6 +697,5 @@ int main(void) {
   sd_event_add_inotify(G.ev, NULL, G.cfg, IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE, on_config, NULL);
   bar_tick();
   malloc_trim(0);
-  sd_event_loop(G.ev);
-  return 0;
+  return sd_event_loop(G.ev) != 0;
 }

@@ -103,6 +103,8 @@ struct Output {
   struct wl_output *wl;
   uint32_t name;
   int scale;
+  char conn[32]; /* nombre del conector: eDP-1, HDMI-A-1... */
+  bool applied;
   Surf bar, wall;
   bool bar_up;
 };
@@ -229,11 +231,16 @@ void tray_scroll(int idx, int dir);
 void notify_init(void);
 void notify_local(const char *icon, const char *summary, const char *body);
 void notify_settings_changed(void);
+void notify_screens_changed(void);
 
 /* mount.c */
 void mount_init(void);
 int mount_count(void);
 void mount_menu(Surf *bar, int ax, int aw);
+
+/* screens.c */
+void screens_init(void);
+void screens_changed(void);
 
 /* misc.c */
 void wall_create(Output *o);

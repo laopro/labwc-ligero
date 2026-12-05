@@ -9,6 +9,8 @@ case "$1 $2" in
   "bright up") brightnessctl -q set 5%+ ;;
   "bright down") brightnessctl -q -n1 set 5%- ;;
 esac
+# la barra se actualiza al momento
+[ "$1" = vol ] && pgrep -x labwc-shell >/dev/null && echo volume > "$XDG_RUNTIME_DIR/labwc-shell.fifo"
 case $1 in
   vol) o=$(wpctl get-volume @DEFAULT_AUDIO_SINK@); v=$(echo "$o" | awk '{printf "%d", $2*100}')
        case $o in *MUTED*) t="Muted" i=audio-volume-muted ;; *) t="Volume $v%" i=audio-volume-high ;; esac ;;

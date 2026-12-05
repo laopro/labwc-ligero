@@ -280,7 +280,7 @@ static void notif_act(Row *r, int part) {
 }
 
 /* ================= sonido ================= */
-typedef struct { char name[128], desc[96]; int vol; bool mute; } Dev;
+typedef struct { char name[128], desc[96], port[64]; int vol; bool mute; } Dev;
 static int pactl_list(const char *what, Dev *d, int max) {
   const char *a[] = {"env", "LC_ALL=C", "pactl", "list", what, NULL};
   char *out = run_out(a);
@@ -292,6 +292,7 @@ static int pactl_list(const char *what, Dev *d, int max) {
       memset(&d[++n], 0, sizeof d[n]);
     } else if (n >= 0 && !strncmp(l, "Name: ", 6)) snprintf(d[n].name, sizeof d[n].name, "%s", l + 6);
     else if (n >= 0 && !strncmp(l, "Description: ", 13)) snprintf(d[n].desc, sizeof d[n].desc, "%s", l + 13);
+    else if (n >= 0 && !strncmp(l, "Active Port: ", 13)) snprintf(d[n].port, sizeof d[n].port, "%s", l + 13);
     else if (n >= 0 && !strncmp(l, "Mute: ", 6)) d[n].mute = !strncmp(l + 6, "yes", 3);
     else if (n >= 0 && !strncmp(l, "Volume: ", 8) && !d[n].vol) {
       char *pc = strchr(l, '%');
@@ -306,6 +307,82 @@ static char *pactl_default(const char *what) {
   char *o = run_out(a);
   if (o) o[strcspn(o, "\n")] = 0;
   return o;
+}
+/* Salidas fisicas de las tarjetas. Una tele por HDMI no aparece como "sink" hasta cambiar el perfil
+ * de la tarjeta, asi que las que no estan en el perfil activo se ofrecen aparte (como en Windows). */
+typedef struct { char card[96], port[64], label[64], tv[64], profile[96]; int prio; bool usable, active; } Out;
+static Out outs[24];
+static int nouts;
+static void read_cards(void) {
+  const char *a[] = {"env", "LC_ALL=C", "pactl", "list", "cards", NULL};
+  char *out = run_out(a), *sv = NULL, card[96] = "", active[96] = "";
+  struct { char name[96]; int prio; bool ok; } pr[48];
+  int npr = 0, sec = 0; /* 1 perfiles, 2 puertos */
+  Out *o = NULL;
+  nouts = 0;
+  for (char *l = out ? strtok_r(out, "\n", &sv) : NULL; l; l = strtok_r(NULL, "\n", &sv)) {
+    int tabs = strspn(l, "\t");
+    l += tabs;
+    if (!strncmp(l, "Card #", 6)) { card[0] = active[0] = 0; npr = sec = 0; o = NULL; continue; }
+    if (tabs == 1) {
+      if (!strncmp(l, "Name: ", 6)) snprintf(card, sizeof card, "%s", l + 6);
+      sec = !strncmp(l, "Profiles:", 9) ? 1 : !strncmp(l, "Ports:", 6) ? 2 : 0;
+      if (!strncmp(l, "Active Profile: ", 16)) snprintf(active, sizeof active, "%s", l + 16);
+      o = NULL;
+    } else if (sec == 1 && tabs == 2 && npr < 48) {
+      char *e = strstr(l, ": "), *p = strstr(l, "priority: ");
+      if (!e || !p) continue;
+      snprintf(pr[npr].name, sizeof pr[npr].name, "%.*s", (int)(e - l), l);
+      pr[npr].prio = atoi(p + 10);
+      pr[npr++].ok = !strstr(p, "available: no");
+    } else if (sec == 2 && tabs == 2) {
+      o = NULL;
+      char *e = strstr(l, ": "), *p = e ? strstr(e, " (type: ") : NULL;
+      /* solo salidas de tarjetas ALSA; las de Bluetooth ya salen como dispositivos */
+      if (!p || nouts >= 24 || strncmp(card, "alsa_card.", 10) || strstr(l, "input")) continue;
+      o = &outs[nouts++];
+      memset(o, 0, sizeof *o);
+      snprintf(o->card, sizeof o->card, "%s", card);
+      snprintf(o->port, sizeof o->port, "%.*s", (int)(e - l), l);
+      snprintf(o->label, sizeof o->label, "%.*s", (int)(p - e - 2), e + 2);
+      o->usable = !strstr(p, ", not available");
+    } else if (o && !strncmp(l, "device.product.name = \"", 23)) {
+      snprintf(o->tv, sizeof o->tv, "%.*s", (int)strcspn(l + 23, "\""), l + 23);
+    } else if (o && !strncmp(l, "Part of profile(s): ", 20)) {
+      char *s2 = NULL;
+      for (char *t = strtok_r(l + 20, ",", &s2); t; t = strtok_r(NULL, ",", &s2)) {
+        while (*t == ' ') t++;
+        if (!strcmp(t, active)) o->active = true;
+        for (int i = 0; i < npr; i++)
+          if (pr[i].ok && pr[i].prio > o->prio && !strncmp(t, "output:", 7) && !strcmp(t, pr[i].name)) {
+            o->prio = pr[i].prio;
+            snprintf(o->profile, sizeof o->profile, "%s", t);
+          }
+      }
+      o = NULL;
+    }
+  }
+  free(out);
+}
+/* la tele o monitor conectado al puerto que usa este dispositivo */
+static const char *tv_of(const Dev *d) {
+  for (int i = 0; i < nouts; i++)
+    if (outs[i].tv[0] && outs[i].active && !strcmp(outs[i].port, d->port) && strstr(d->name, outs[i].card + 10)) return outs[i].tv;
+  return NULL;
+}
+/* cambia el perfil de la tarjeta y deja esa salida como predeterminada */
+static void use_output(const Out *o) {
+  char sink[256], part[96];
+  snprintf(part, sizeof part, "%.*s", (int)strcspn(o->profile + 7, "+"), o->profile + 7);
+  snprintf(sink, sizeof sink, "alsa_output.%s.%s", o->card + 10, part);
+  const char *a[] = {"sh", "-c",
+                     "pactl set-card-profile \"$1\" \"$2\" || exit 1\n"
+                     "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do\n"
+                     " pactl list short sinks | grep -qF \"$3\" && break; sleep 0.1; done\n"
+                     "pactl set-default-sink \"$3\" && pactl set-sink-port \"$3\" \"$4\"",
+                     "sh", o->card, o->profile, sink, o->port, NULL};
+  char *r = run_out(a);
+  free(r);
 }
 static void sound_section(const char *title, const char *kind, const char *getdef, int slider_id, int base_id) {
   Dev d[16];
@@ -323,25 +400,67 @@ static void sound_section(const char *title, const char *kind, const char *getde
   for (int i = 0; i < n; i++) {
     size_t L = strlen(d[i].name);
     if (L > 8 && !strcmp(d[i].name + L - 8, ".monitor")) continue; /* no son microfonos */
-    Row *r = add(R_CHOICE, base_id + i, d[i].desc[0] ? d[i].desc : d[i].name, NULL);
+    const char *tv = base_id == 200 ? tv_of(&d[i]) : NULL;
+    Row *r = add(R_CHOICE, base_id + i, tv ? tv : d[i].desc[0] ? d[i].desc : d[i].name, tv ? d[i].desc : NULL);
     r->on = i == di;
     snprintf(r->data, sizeof r->data, "%s", d[i].name);
     shown++;
   }
+  if (base_id == 200)
+    for (int i = 0; i < nouts; i++) {
+      Out *o = &outs[i];
+      if (o->active || !o->usable || !o->profile[0]) continue;
+      add(R_CHOICE, 400 + i, o->tv[0] ? o->tv : o->label, o->tv[0] ? o->label : "Click to use this output");
+      shown++;
+    }
   if (!shown) add(R_TEXT, 0, "No devices", NULL);
   free(def);
 }
 static void sound_rows(void) {
   add(R_TITLE, 0, "Sound", NULL);
+  read_cards();
   sound_section("Output", "sinks", "get-default-sink", 1, 200);
   add(R_SEP, 0, NULL, NULL);
   sound_section("Input", "sources", "get-default-source", 2, 300);
+  add(R_SEP, 0, NULL, NULL);
+  add(R_BUTTON, 3, "Volume mixer (advanced)", NULL);
+}
+/* arrastrar manda muchos valores: solo un pactl a la vez y al final siempre el ultimo */
+static int vol_want[3] = {-1, -1, -1};
+static bool vol_busy[3];
+static void vol_send(int id);
+static void vol_sent(int st, void *u) {
+  int id = (int)(intptr_t)u;
+  vol_busy[id] = false;
+  if (vol_want[id] >= 0) vol_send(id);
+  else bar_refresh_volume();
+}
+static void vol_send(int id) {
+  char pct[16];
+  snprintf(pct, sizeof pct, "%d%%", vol_want[id]);
+  vol_want[id] = -1;
+  const char *a[] = {"sh", "-c", "pactl set-$1-mute \"$2\" 0; exec pactl set-$1-volume \"$2\" \"$3\"", "sh", id == 1 ? "sink" : "source",
+                     id == 1 ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", pct, NULL};
+  pid_t p = spawn(a, -1);
+  if (p <= 0) return;
+  vol_busy[id] = true;
+  wait_child(p, vol_sent, (void *)(intptr_t)id);
 }
 static void sound_set(int id, int v) {
-  char pct[16];
-  snprintf(pct, sizeof pct, "%d%%", v);
-  const char *a[] = {"pactl", id == 1 ? "set-sink-volume" : "set-source-volume", id == 1 ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", pct, NULL};
-  run(a);
+  vol_want[id] = v;
+  if (!vol_busy[id]) vol_send(id);
+}
+static void mixer_closed(int st, void *u) {
+  bar_refresh_volume();
+  if (P.open && P.kind == PANE_VOL) rebuild();
+}
+static void open_mixer(void) {
+  const char *a[] = {"sh", "-c",
+                     "for m in pavucontrol pavucontrol-qt pwvucontrol; do command -v $m >/dev/null && exec $m; done\n"
+                     "exec notify-send 'Volume mixer' 'Install pavucontrol to use it'",
+                     NULL};
+  wait_child(spawn(a, -1), mixer_closed, NULL);
+  pane_close();
 }
 static void sound_act(Row *r, int part) {
   if ((r->id == 1 || r->id == 2) && part == 1) { /* icono: silenciar */
@@ -350,7 +469,14 @@ static void sound_act(Row *r, int part) {
     free(o);
     bar_refresh_volume();
     rebuild();
-  } else if (r->id >= 200 && r->data[0]) {
+  } else if (r->id == 3) {
+    open_mixer();
+  } else if (r->id >= 400 && r->id - 400 < nouts) {
+    Out o = outs[r->id - 400];
+    use_output(&o);
+    bar_refresh_volume();
+    rebuild();
+  } else if (r->id >= 200 && r->id < 400 && r->data[0]) {
     const char *a[] = {"pactl", r->id < 300 ? "set-default-sink" : "set-default-source", r->data, NULL};
     char *o = run_out(a);
     free(o);
@@ -744,6 +870,7 @@ static void slide_to(int i, int x) {
   int v = CLAMP((x - slider_x0(r)) * 100 / MAX(1, slider_w(r)), P.kind == PANE_BAT ? 1 : 0, 100);
   if (v == r->val) return;
   r->val = v;
+  r->muted = false;
   if (P.kind == PANE_BAT) set_brightness(v);
   else if (P.kind == PANE_VOL) sound_set(r->id, v);
   surf_dirty(&P.surf);
@@ -795,7 +922,7 @@ static void pane_scroll(Surf *f, int x, int y, int dir) {
     Row *r = &P.r[i];
     r->val = CLAMP(r->val - dir * 5, P.kind == PANE_BAT ? 1 : 0, 100);
     if (P.kind == PANE_BAT) set_brightness(r->val);
-    else if (P.kind == PANE_VOL) { sound_set(r->id, r->val); bar_refresh_volume(); }
+    else if (P.kind == PANE_VOL) { r->muted = false; sound_set(r->id, r->val); }
     surf_dirty(f);
     return;
   }

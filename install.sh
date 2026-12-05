@@ -27,8 +27,8 @@ if [ $PKGS = 1 ]; then
   if command -v pacman >/dev/null; then
     PM=pacman
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
-      networkmanager bluez bluez-utils pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
-      udisks2 gvfs polkit power-profiles-daemon papirus-icon-theme noto-fonts xdg-user-dirs swappy bluetui
+      networkmanager bluez bluez-utils pipewire wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+      udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme noto-fonts xdg-user-dirs swappy bluetui
       base-devel pkgconf gtk3 gtk-layer-shell libpulse json-glib wayland fcft pixman systemd-libs libxkbcommon"
     # pipewire-pulse choca con pulseaudio: solo si no esta pulseaudio
     pacman -Qq pulseaudio >/dev/null 2>&1 || LIST="$LIST pipewire-pulse"
@@ -50,8 +50,8 @@ if [ $PKGS = 1 ]; then
   elif command -v dnf >/dev/null; then
     PM=dnf
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
-      NetworkManager-tui bluez pipewire-pulseaudio wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
-      udisks2 gvfs polkit power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
+      NetworkManager-tui bluez pipewire-pulseaudio wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+      udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
       gcc make pkgconf-pkg-config gtk3-devel gtk-layer-shell-devel pulseaudio-libs-devel json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel"
     got() { rpm -q "$1" >/dev/null 2>&1; }
     have() { dnf -q list "$1" >/dev/null 2>&1; }
@@ -59,8 +59,8 @@ if [ $PKGS = 1 ]; then
   elif command -v apt-get >/dev/null; then
     PM=apt
     LIST="labwc fuzzel foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
-      pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber xdg-desktop-portal xdg-desktop-portal-wlr
-      xdg-desktop-portal-gtk udisks2 gvfs polkitd power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
+      pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr
+      xdg-desktop-portal-gtk udisks2 gvfs polkitd upower power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
       build-essential pkg-config libgtk-3-dev libgtk-layer-shell-dev libpulse-dev libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev libgtk-3-bin"
     got() { dpkg -s "$1" >/dev/null 2>&1; }
     [ $UPD = 1 ] || root apt-get update >/dev/null
@@ -213,7 +213,7 @@ if [ $SYS = 1 ]; then
       warn "Tu red usa otro gestor (iwd/systemd-networkd): el panel de Wi-Fi no funcionara hasta que cambies a NetworkManager"
     elif systemctl list-unit-files NetworkManager.service >/dev/null 2>&1; then root systemctl enable --now NetworkManager || true; fi
   fi
-  for s in bluetooth power-profiles-daemon; do
+  for s in bluetooth upower power-profiles-daemon; do
     systemctl list-unit-files "$s.service" >/dev/null 2>&1 && ! systemctl is-enabled -q "$s" 2>/dev/null && { root systemctl enable --now "$s" || true; }
   done
   # en Arch el usuario necesita estos grupos para brillo y discos

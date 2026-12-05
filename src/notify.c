@@ -252,7 +252,8 @@ static void relayout(void) {
     n->h = note_height(&t, n);
     h += n->h + (h ? GAP : 0);
   }
-  if (h && !stack.s) {
+  bool screen = !wl_list_empty(&G.outputs);
+  if (h && !stack.s && screen) {
     surf_init(&stack);
     stack.paint = stack_paint;
     stack.press = stack_press;
@@ -263,8 +264,8 @@ static void relayout(void) {
     zwlr_layer_surface_v1_set_margin(stack.ls, 10, 10, 10, 0);
     wl_surface_commit(stack.s);
   } else if (!h && stack.s) surf_destroy(&stack);
-  else if (h) { surf_resize(&stack, W_NOTE, h); surf_dirty(&stack); }
-  if (has_osd && !osd.s) {
+  else if (h && stack.s) { surf_resize(&stack, W_NOTE, h); surf_dirty(&stack); }
+  if (has_osd && !osd.s && screen) {
     surf_init(&osd);
     osd.paint = osd_paint;
     surf_layer(&osd, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM, 260, 46, 0, "osd");
@@ -274,7 +275,7 @@ static void relayout(void) {
     wl_region_destroy(none);
     wl_surface_commit(osd.s);
   } else if (!has_osd && osd.s) surf_destroy(&osd);
-  else if (has_osd) surf_dirty(&osd);
+  else if (has_osd && osd.s) surf_dirty(&osd);
 }
 
 /* ---------- cerrar y acciones ---------- */
@@ -566,6 +567,12 @@ static void history_load(void) {
     tail = &h->next;
   }
   free(txt);
+}
+/* labwc no avisa cuando desaparece la pantalla de un aviso: rehacerlos en una que exista */
+void notify_settings_changed(void);
+void notify_screens_changed(void) {
+  if (osd.s) surf_destroy(&osd);
+  notify_settings_changed();
 }
 void notify_settings_changed(void) {
   if (stack.s) surf_destroy(&stack); /* se vuelve a crear en el nuevo lugar */

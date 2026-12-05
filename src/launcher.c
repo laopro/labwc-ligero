@@ -602,6 +602,7 @@ static void open_mode(int mode) {
 }
 
 void shell_command(const char *what) {
+  if (!strcmp(what, "volume")) { bar_refresh_volume(); return; } /* lo avisa "osd" tras las teclas */
   int mode = !strcmp(what, "menu") || !strcmp(what, "start") ? L_APPS : !strcmp(what, "power") ? L_POWER
              : !strcmp(what, "shutdown") ? L_SHUTDOWN : !strcmp(what, "clip") ? L_CLIP : 0;
   bool was = L.open, same = L.open && L.mode == mode;
@@ -612,5 +613,5 @@ void shell_command(const char *what) {
   if (!strcmp(what, "menu") && any) return; /* la tecla Win solo cierra si habia algo abierto */
   if (same) return;  /* repetir el mismo boton cierra */
   menu_close();
-  open_mode(mode);
+  if (!wl_list_empty(&G.outputs)) open_mode(mode);
 }

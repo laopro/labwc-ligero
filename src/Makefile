@@ -10,7 +10,7 @@ PROTOS = wlr-foreign-toplevel:wlr-foreign-toplevel-management-unstable-v1 wlr-la
          cursor-shape:cursor-shape-v1 tablet:tablet-unstable-v2
 GEN_H = $(foreach p,$(PROTOS),$(word 1,$(subst :, ,$(p))).h)
 GEN_C = $(GEN_H:.h=.c)
-SRC = main.c conf.c draw.c bar.c tray.c notify.c mount.c misc.c pane.c launcher.c
+SRC = main.c conf.c draw.c bar.c tray.c notify.c mount.c misc.c pane.c launcher.c screens.c
 
 all: ../bin/labwc-popup ../bin/labwc-shell ../bin/labwc-settings
 
