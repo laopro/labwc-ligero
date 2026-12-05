@@ -52,8 +52,8 @@ if [ $PKGS = 1 ]; then
     LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
       NetworkManager-tui bluez pipewire-pulseaudio wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
-      gcc make pkgconf-pkg-config gtk3-devel pulseaudio-utils json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel"
-    got() { rpm -q "$1" >/dev/null 2>&1; }
+      gcc make pkgconf-pkg-config gtk3-devel pulseaudio-utils json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel zlib-devel"
+    got() { rpm -q --whatprovides "$1" >/dev/null 2>&1; }
     have() { dnf -q list "$1" >/dev/null 2>&1; }
     inst() { root dnf install -y "$@"; }
   elif command -v apt-get >/dev/null; then
@@ -61,7 +61,7 @@ if [ $PKGS = 1 ]; then
     LIST="labwc foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
       pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr
       xdg-desktop-portal-gtk udisks2 gvfs polkitd upower power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
-      build-essential pkg-config libgtk-3-dev pulseaudio-utils libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev libgtk-3-bin"
+      build-essential pkg-config libgtk-3-dev pulseaudio-utils libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev zlib1g-dev libgtk-3-bin"
     got() { dpkg -s "$1" >/dev/null 2>&1; }
     [ $UPD = 1 ] || root apt-get update >/dev/null
     have() { apt-cache show "$1" >/dev/null 2>&1; }
@@ -86,7 +86,7 @@ if [ $PKGS = 1 ]; then
 fi
 for p in labwc foot; do command -v $p >/dev/null || die "Falta $p (no se pudo instalar)."; done
 for p in cc make pkg-config wayland-scanner; do command -v $p >/dev/null || die "Falta $p para compilar."; done
-pkg-config --exists gtk+-3.0 json-glib-1.0 wayland-client pixman-1 libsystemd xkbcommon || die "Faltan librerias de desarrollo (gtk3, json-glib, wayland, pixman, libsystemd)."
+pkg-config --exists gtk+-3.0 json-glib-1.0 wayland-client pixman-1 libsystemd xkbcommon zlib || die "Faltan librerias de desarrollo (gtk3, json-glib, wayland, pixman, libsystemd)."
 [ -f /usr/include/fcft/fcft.h ] || die "Falta fcft (libreria de texto de foot y de la barra) con sus cabeceras."
 
 # ---------- respaldo ----------

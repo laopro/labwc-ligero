@@ -96,6 +96,8 @@ struct Surf {
   void (*scroll)(Surf *, int x, int y, int dir);
   void (*closed)(Surf *); /* el compositor la cerro (popup_done) */
   void (*on_configure)(Surf *); /* superficies que se dibujan por su cuenta (fondo) */
+  void (*on_resize)(Surf *);    /* aviso al saber el tamano; se sigue pintando con paint */
+  int cursor;                   /* forma del puntero (0 = normal) */
 };
 
 struct Output {
@@ -245,6 +247,12 @@ void mount_menu(Surf *bar, int ax, int aw);
 /* screens.c */
 void screens_init(void);
 void screens_changed(void);
+
+/* snip.c: recortador de pantalla */
+void snip_start(bool wait);
+void snip_close(void);
+bool snip_open(void);
+void snip_key(uint32_t sym);
 
 /* misc.c */
 void wall_create(Output *o);

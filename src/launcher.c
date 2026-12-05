@@ -607,7 +607,16 @@ void shell_command(const char *what) {
   int mode = !strcmp(what, "menu") || !strcmp(what, "start") ? L_APPS : !strcmp(what, "power") ? L_POWER
              : !strcmp(what, "shutdown") ? L_SHUTDOWN : !strcmp(what, "clip") ? L_CLIP : 0;
   bool was = L.open, same = L.open && L.mode == mode;
-  bool any = was || pane_open();
+  bool any = was || pane_open() || snip_open();
+  if (!strcmp(what, "snip")) {
+    bool busy = was || pane_open() || any_menu_open();
+    pane_close();
+    launcher_close();
+    menu_close();
+    snip_start(busy);
+    return;
+  }
+  snip_close();
   pane_close();
   launcher_close();
   if (!mode) return; /* "close" u orden desconocida */

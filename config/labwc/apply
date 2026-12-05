@@ -43,6 +43,9 @@ sed -i '/<libinput>/,/<\/libinput>/c\
     <device category="default"><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
   </libinput>' "$d/rc.xml"
 
+# ---- atajos propios (Settings > Shortcuts, archivo "shortcuts") ----
+"$d/bin/labwc-settings" keys "$d" 2>/dev/null
+
 # ---- Alt+Tab: cuadros con icono y nombre de la app (thumbnail) o lista ----
 ats=$(val alttab style thumbnail); case $ats in classic|thumbnail) ;; *) ats=thumbnail ;; esac
 ato=$(val alttab output focused); case $ato in all|focused|cursor) ;; *) ato=focused ;; esac

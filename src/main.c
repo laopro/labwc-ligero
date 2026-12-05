@@ -269,7 +269,7 @@ static void ls_configure(void *d, struct zwlr_layer_surface_v1 *ls, uint32_t ser
   if (h) f->h = h;
   f->configured = true;
   if (f->on_configure) { if (changed) f->on_configure(f); else wl_surface_commit(f->s); }
-  else f->dirty = true;
+  else { if (changed && f->on_resize) f->on_resize(f); f->dirty = true; }
 }
 static void ls_closed(void *d, struct zwlr_layer_surface_v1 *ls) {
   Surf *f = d;
@@ -406,7 +406,8 @@ static void key_dispatch(uint32_t key) {
   char u[16] = "";
   xkb_keysym_t sym = xkb_state_key_get_one_sym(xkb_st, key + 8);
   xkb_state_key_get_utf8(xkb_st, key + 8, u, sizeof u);
-  if (launcher_open()) launcher_key(sym, u);
+  if (snip_open()) snip_key(sym);
+  else if (launcher_open()) launcher_key(sym, u);
   else pane_key(sym, u);
 }
 static void rep_stop(void) {
@@ -468,7 +469,7 @@ static int dir_acc;
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
   G.focus = s ? wl_surface_get_user_data(s) : NULL;
   G.px = wl_fixed_to_int(x); G.py = wl_fixed_to_int(y);
-  if (G.cursor_dev) wp_cursor_shape_device_v1_set_shape(G.cursor_dev, serial, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+  if (G.cursor_dev) wp_cursor_shape_device_v1_set_shape(G.cursor_dev, serial, G.focus && G.focus->cursor ? G.focus->cursor : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
   if (G.focus && G.focus->motion) G.focus->motion(G.focus, G.px, G.py);
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
@@ -572,6 +573,7 @@ static void global_remove(void *d, struct wl_registry *r, uint32_t name) {
     menu_close();
     pane_close();
     launcher_close();
+    snip_close();
     bar_destroy(o);
     if (o->wall.data) wp_viewport_destroy(o->wall.data);
     surf_destroy(&o->wall);

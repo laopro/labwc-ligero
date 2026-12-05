@@ -68,10 +68,6 @@ static void on_combo(GtkComboBox *c, Key *k) {
   const char *id = gtk_combo_box_get_active_id(c);
   if (id) { g_key_file_set_string(kf, k->group, k->key, id); changed(k->apply); }
 }
-static void on_entry(GtkEntry *e, Key *k) {
-  g_key_file_set_string(kf, k->group, k->key, gtk_entry_get_text(e));
-  changed(k->apply);
-}
 static void on_scale(GtkRange *r, Key *k) {
   char b[16];
   g_ascii_formatd(b, sizeof b, "%.2f", gtk_range_get_value(r));
@@ -159,17 +155,6 @@ static GtkWidget *combo(GtkWidget *box, const char *title, const char *sub, cons
   row(box, title, sub, c);
   return c;
 }
-static GtkWidget *entry(GtkWidget *box, const char *title, const char *sub, const char *g, const char *k, const char *def, gboolean apply) {
-  GtkWidget *e = gtk_entry_new();
-  char *v = sget(g, k, def);
-  gtk_entry_set_text(GTK_ENTRY(e), v);
-  g_free(v);
-  gtk_entry_set_width_chars(GTK_ENTRY(e), 16);
-  g_signal_connect(e, "changed", G_CALLBACK(on_entry), key(g, k, apply));
-  row(box, title, sub, e);
-  return e;
-}
-
 /* temas de iconos y de cursor instalados */
 static GtkWidget *theme_combo(GtkWidget *box, const char *title, const char *g, const char *k, const char *def, gboolean cursors) {
   GtkWidget *c = gtk_combo_box_text_new();
@@ -205,6 +190,9 @@ static GtkWidget *theme_combo(GtkWidget *box, const char *title, const char *g, 
   row(box, title, NULL, c);
   return c;
 }
+
+static GtkWidget *button(GtkWidget *box, const char *title, const char *sub, const char *label, GCallback cb);
+#include "keyboard.h"
 
 static void run(const char *cmd) {
   char **v = NULL;
@@ -855,6 +843,7 @@ static const char *CSS =
     "button.suggested-action{background:@accent;color:#fff}";
 
 int main(int argc, char **argv) {
+  if (argc > 2 && !strcmp(argv[1], "keys")) return keys_apply(argv[2]); /* lo llama apply, sin ventana */
   g_set_prgname("labwc-settings");
   gtk_init(&argc, &argv);
   if (argc > 1 && !strcmp(argv[1], "share")) { /* lo llama el portal de captura de pantalla */
@@ -934,8 +923,7 @@ int main(int argc, char **argv) {
   b = page(st, "Keyboard & mouse", "Keyboard & mouse");
   section(b, "Keyboard");
   const char *el = g_getenv("XKB_DEFAULT_LAYOUT"), *ev = g_getenv("XKB_DEFAULT_VARIANT");
-  entry(b, "Languages", "Layout codes separated by commas, e.g. us,es or latam", "keyboard", "layouts", el && *el ? el : "us", TRUE);
-  entry(b, "Variants", "Optional, one per language, e.g. alt-intl,", "keyboard", "variants", ev ? ev : "", TRUE);
+  languages(b, el && *el ? el : "us", ev ? ev : "");
   combo(b, "Switch language with", NULL, "keyboard", "switch", "grp:win_space_toggle", TRUE, "grp:win_space_toggle", "Win + Space", "grp:alt_shift_toggle",
         "Alt + Shift", "grp:ctrl_shift_toggle", "Ctrl + Shift", "grp:caps_toggle", "Caps Lock", NULL);
   section(b, "Touchpad and mouse");
@@ -952,7 +940,10 @@ int main(int argc, char **argv) {
   row(b, "Pointer speed", NULL, sc);
   sw(b, "Mouse acceleration", "Off is better for games: the pointer moves the same at any speed (touchpad not affected)", "mouse", "acceleration", FALSE, TRUE);
 
-  /* Energia */
+  /* Atajos */
+  b = page(st, "Shortcuts", "Shortcuts");
+  shortcuts_page(b);
+
   /* Menu Inicio y Alt+Tab */
   b = page(st, "Start menu", "Start menu");
   section(b, "Start menu");
