@@ -224,7 +224,7 @@ static void launch(App *a) {
 
 /* ================= menu de energia ================= */
 static const char *const PWR[][3] = {
-    {"Lock", "system-lock-screen", "swaylock -f -c 1f2228"},
+    {"Lock", "system-lock-screen", "\"$HOME\"/.config/labwc/lock"},
     {"Suspend", "system-suspend", "systemctl suspend"},
     {"Log out", "system-log-out", "labwc --exit"},
     {"Restart", "system-reboot", "systemctl reboot"},

@@ -200,9 +200,13 @@ static void run(const char *cmd) {
   g_strfreev(v);
 }
 /* ---------- fondo ---------- */
-static void wallpaper_dialog(void) {
-  GtkWidget *d = gtk_file_chooser_dialog_new("Choose wallpaper", NULL, GTK_FILE_CHOOSER_ACTION_OPEN,
-                                             "Solid color...", 1, "Cancel", GTK_RESPONSE_CANCEL, "Set as wallpaper", GTK_RESPONSE_ACCEPT, NULL);
+/* file: "wallpaper" o "lockscreen" (este ademas puede volver a usar el fondo del escritorio) */
+static void picture_dialog(const char *file) {
+  gboolean lockscr = !strcmp(file, "lockscreen");
+  GtkWidget *d = gtk_file_chooser_dialog_new(lockscr ? "Choose lock screen background" : "Choose wallpaper", NULL, GTK_FILE_CHOOSER_ACTION_OPEN,
+                                             "Solid color...", 1, "Cancel", GTK_RESPONSE_CANCEL, lockscr ? "Use this picture" : "Set as wallpaper",
+                                             GTK_RESPONSE_ACCEPT, NULL);
+  if (lockscr) gtk_dialog_add_button(GTK_DIALOG(d), "Same as desktop", 2);
   GtkFileFilter *f = gtk_file_filter_new();
   gtk_file_filter_set_name(f, "Pictures"); /* los que sabe leer labwc-shell */
   for (const char *const *e = (const char *const[]){"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.PNG", "*.JPG", "*.JPEG", NULL}; *e; e++) gtk_file_filter_add_pattern(f, *e);
@@ -212,6 +216,8 @@ static void wallpaper_dialog(void) {
   gtk_file_chooser_add_shortcut_folder(GTK_FILE_CHOOSER(d), "/usr/share/wallpapers", NULL);
   gtk_window_set_default_size(GTK_WINDOW(d), 800, 520);
   int r = gtk_dialog_run(GTK_DIALOG(d));
+  char *cfg = g_build_filename(g_get_user_config_dir(), "labwc", file, NULL);
+  if (r == 2) g_file_set_contents(cfg, "desktop", -1, NULL);
   if (r == 1) { /* color liso: casi no gasta memoria */
     gtk_widget_hide(d);
     GtkWidget *c = gtk_color_chooser_dialog_new("Wallpaper color", NULL);
@@ -219,20 +225,51 @@ static void wallpaper_dialog(void) {
     if (gtk_dialog_run(GTK_DIALOG(c)) == GTK_RESPONSE_OK) {
       GdkRGBA rgba; gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(c), &rgba);
       char *v = g_strdup_printf("#%02x%02x%02x", (int)(rgba.red * 255 + .5), (int)(rgba.green * 255 + .5), (int)(rgba.blue * 255 + .5));
-      char *cfg = g_build_filename(g_get_user_config_dir(), "labwc", "wallpaper", NULL);
-      g_file_set_contents(cfg, v, -1, NULL); g_free(cfg); g_free(v);
+      g_file_set_contents(cfg, v, -1, NULL); g_free(v);
     }
-    return;
+    gtk_widget_destroy(c);
   }
   if (r == GTK_RESPONSE_ACCEPT) {
     char *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
-    char *cfg = g_build_filename(g_get_user_config_dir(), "labwc", "wallpaper", NULL);
     if (path) g_file_set_contents(cfg, path, -1, NULL);
-    g_free(cfg); g_free(path);
+    g_free(path);
   }
+  g_free(cfg);
+  gtk_widget_destroy(d);
   }
 
+static void wallpaper_dialog(void) { picture_dialog("wallpaper"); }
 static void wallpaper(GtkButton *b, gpointer u) { wallpaper_dialog(); }
+static void on_dim(GtkRange *r, gpointer u) {
+  g_key_file_set_integer(kf, "lock", "dim", (int)gtk_range_get_value(r));
+  changed(FALSE);
+}
+/* labwc-settings dim ORIGEN DESTINO PORCENTAJE: copia oscurecida para la pantalla de bloqueo */
+static int dim_image(const char *src, const char *dst, int pct) {
+  GdkPixbuf *p = gdk_pixbuf_new_from_file(src, NULL);
+  if (!p) return 1;
+  int w = gdk_pixbuf_get_width(p), h = gdk_pixbuf_get_height(p);
+  if (w > 3840) { /* mas grande no se nota y tarda en bloquear */
+    GdkPixbuf *s = gdk_pixbuf_scale_simple(p, 3840, (int)((double)h * 3840 / w), GDK_INTERP_BILINEAR);
+    g_object_unref(p); p = s;
+    if (!p) return 1;
+  }
+  if (gdk_pixbuf_get_has_alpha(p)) { GdkPixbuf *s = gdk_pixbuf_add_alpha(p, FALSE, 0, 0, 0); g_object_unref(p); p = s; }
+  int n = gdk_pixbuf_get_n_channels(p), rs = gdk_pixbuf_get_rowstride(p), k = 100 - CLAMP(pct, 0, 95);
+  w = gdk_pixbuf_get_width(p); h = gdk_pixbuf_get_height(p);
+  guchar *px = gdk_pixbuf_get_pixels(p);
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      guchar *q = px + y * rs + x * n;
+      for (int c = 0; c < 3; c++) q[c] = q[c] * k / 100;
+    }
+  char *tmp = g_strconcat(dst, ".tmp", NULL);
+  gboolean ok = gdk_pixbuf_save(p, tmp, "jpeg", NULL, "quality", "92", NULL) && !g_rename(tmp, dst);
+  g_unlink(tmp); g_free(tmp);
+  g_object_unref(p);
+  return !ok;
+}
+static void lock_bg(GtkButton *b, gpointer u) { picture_dialog("lockscreen"); }
 /* ---------- que compartir (OBS, videollamadas) ----------
  * xdg-desktop-portal-wlr manda una linea por pantalla o ventana; se devuelve la elegida tal cual. */
 static void share_pick(GtkListBox *l, GtkListBoxRow *r, GtkDialog *d) { gtk_dialog_response(d, gtk_list_box_row_get_index(r) + 1); }
@@ -844,6 +881,7 @@ static const char *CSS =
 
 int main(int argc, char **argv) {
   if (argc > 2 && !strcmp(argv[1], "keys")) return keys_apply(argv[2]); /* lo llama apply, sin ventana */
+  if (argc > 4 && !strcmp(argv[1], "dim")) return dim_image(argv[2], argv[3], atoi(argv[4]));
   g_set_prgname("labwc-settings");
   gtk_init(&argc, &argv);
   if (argc > 1 && !strcmp(argv[1], "share")) { /* lo llama el portal de captura de pantalla */
@@ -896,6 +934,14 @@ int main(int argc, char **argv) {
   row(b, "Accent color", "Start button, selected items and highlights", cb);
   section(b, "Background");
   button(b, "Wallpaper", "A picture or a solid color", "Change...", G_CALLBACK(wallpaper));
+  button(b, "Lock screen", "Same picture as the desktop unless you pick another", "Change...", G_CALLBACK(lock_bg));
+  GtkWidget *dm = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 80, 5);
+  gtk_scale_set_value_pos(GTK_SCALE(dm), GTK_POS_LEFT);
+  gtk_scale_set_digits(GTK_SCALE(dm), 0);
+  gtk_widget_set_size_request(dm, 220, -1);
+  gtk_range_set_value(GTK_RANGE(dm), iget("lock", "dim", 40));
+  g_signal_connect(dm, "value-changed", G_CALLBACK(on_dim), NULL);
+  row(b, "Lock screen dimming", "How much darker the picture looks when locked (%)", dm);
   section(b, "Text and icons");
   spin(b, "Taskbar text size", "In pixels (default 13)", "appearance", "font_px", 13, 10, 20, FALSE);
   theme_combo(b, "Icons", "appearance", "icon_theme", "Papirus-Dark", FALSE);

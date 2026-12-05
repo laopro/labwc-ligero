@@ -1,0 +1,25 @@
+#!/bin/sh
+# Bloquear la pantalla (Super+L, inactividad, antes de suspender) con swaylock.
+# Fondo: Settings > Personalization > Lock screen (archivo "lockscreen"; vacio = el del escritorio),
+# oscurecido segun "Lock screen dimming". La copia oscura se guarda en ~/.cache y se rehace si cambia algo.
+d=${0%/*}
+bg=$(cat "$d/lockscreen" 2>/dev/null)
+case $bg in ''|desktop) bg=$(cat "$d/wallpaper" 2>/dev/null) ;; esac
+dim=$(awk -F= '/^\[/{s=$0} s=="[lock]" && $1=="dim"{print $2; exit}' "$d/settings.ini" 2>/dev/null); dim=${dim:-40}
+set -- -f -c 1f2228
+case $bg in
+  '#'*) set -- "$@" -c "${bg#\#}" ;;
+  ?*) if [ -f "$bg" ]; then
+        img=$bg
+        if [ "$dim" -gt 0 ] 2>/dev/null; then
+          c=${XDG_CACHE_HOME:-$HOME/.cache}/labwc-lock-$dim.jpg
+          if [ ! -s "$c" ] || [ "$bg" -nt "$c" ] || [ "$(cat "$c.src" 2>/dev/null)" != "$bg" ]; then
+            rm -f "${c%-*}"-*.jpg "${c%-*}"-*.jpg.src
+            "$d/bin/labwc-settings" dim "$bg" "$c" "$dim" 2>/dev/null && printf '%s' "$bg" > "$c.src"
+          fi
+          [ -s "$c" ] && img=$c
+        fi
+        set -- "$@" -i "$img" -s fill
+      fi ;;
+esac
+exec swaylock "$@"

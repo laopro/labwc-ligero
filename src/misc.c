@@ -81,10 +81,17 @@ void wall_reload(void) {
 
 /* ---------- inactividad: bloquear a los 10 min, suspender a los 30 ----------
  * Los videos lo impiden (idle-inhibit, org.freedesktop.ScreenSaver o un reproductor MPRIS sonando). Antes de suspender se bloquea siempre. */
-static const char *const LOCK[] = {"swaylock", "-f", "-c", "1f2228", NULL};
+/* el script "lock" arma swaylock con el fondo y el reloj de Settings */
+static pid_t lock_spawn(void) {
+  char *p = path_join(G.cfg, "lock");
+  const char *v[] = {p, NULL};
+  pid_t r = spawn(v, -1);
+  free(p);
+  return r;
+}
 static int sleep_fd = -1;
 static void lock(void) {
-  if (!proc_running("swaylock")) spawn(LOCK, -1);
+  if (!proc_running("swaylock")) lock_spawn();
 }
 /* ¿Hay algo reproduciendose? Apps que piden no bloquear (org.freedesktop.ScreenSaver) o un reproductor
  * MPRIS en "Playing" (Firefox, Chrome, mpv, Spotify...). Solo se pregunta al cumplirse el tiempo. */
@@ -199,7 +206,7 @@ static int prepare_sleep(sd_bus_message *m, void *u, sd_bus_error *e) {
   sd_bus_message_read(m, "b", &start);
   if (!start) { take_inhibitor(); return 0; }
   if (proc_running("swaylock")) { release_inhibitor(); return 0; }
-  wait_child(spawn(LOCK, -1), locked, NULL);
+  wait_child(lock_spawn(), locked, NULL);
   timer_after(3000, lock_timeout, NULL);
   return 0;
 }

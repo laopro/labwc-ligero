@@ -134,7 +134,7 @@ if [ ! -e "$CFG/labwc/monitors" ] && grep -qs '^[^#]*wlr-randr --output' "$CFG/l
   say "Resolucion de pantalla conservada en $CFG/labwc/monitors"
 fi
 # lo tuyo: si ya existe no se toca (Settings, fondo, apps predeterminadas, GTK, pantallas)
-KEEP=" labwc/monitors labwc/wallpaper labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini labwc/environment "
+KEEP=" labwc/monitors labwc/wallpaper labwc/lockscreen labwc-mimeapps.list gtk-3.0/settings.ini gtk-4.0/settings.ini labwc/environment "
 find config -type f > "$DATA/labwc-ligero/.list"
 WROTE=0
 while IFS= read -r f; do
