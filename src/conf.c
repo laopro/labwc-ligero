@@ -68,6 +68,11 @@ void settings_load(void) {
   S.show_desk = flag("bar", "show_desktop_button", true);
   S.lock_min = num("power", "lock_minutes", 10, 0, 600);
   S.suspend_min = num("power", "suspend_minutes", 30, 0, 600);
+  S.bat_low = num("battery", "low", 15, 0, 50);
+  S.bat_crit = num("battery", "critical", 5, 0, 30);
+  S.hib_after = num("power", "hibernate_after", 0, 0, 1440);
+  const char *ba = get("battery", "critical_action");
+  snprintf(S.bat_action, sizeof S.bat_action, "%s", ba ? ba : "suspend");
   S.notif_timeout = num("notifications", "timeout", 6, 1, 60);
   const char *np = get("notifications", "position");
   S.notif_top = np && !strcmp(np, "top-right");

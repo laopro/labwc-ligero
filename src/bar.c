@@ -297,6 +297,43 @@ static char *first_line(const char *path) {
   if (s) s[strcspn(s, "\n")] = 0;
   return s;
 }
+/* aviso de bateria baja (una vez por descarga) y, en nivel critico, suspender/hibernar/apagar al minuto */
+static bool warned_low, warned_crit;
+static sd_event_source *crit_timer;
+static int bat_pct = 100;
+static bool bat_chg = true;
+static const char *crit_word(void) {
+  const char *a = S.bat_action;
+  return !strcmp(a, "hibernate") ? (can_hibernate() ? "hibernate" : "sleep") : !strcmp(a, "poweroff") ? "shut down" : !strcmp(a, "none") ? NULL : "sleep";
+}
+static int crit_fire(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  crit_timer = NULL;
+  bar_refresh_battery();
+  if (!bat_chg && S.bat_crit && bat_pct <= S.bat_crit && crit_word()) power_do(S.bat_action);
+  return 0;
+}
+static void battery_warn(int pct, bool chg) {
+  bat_pct = pct; bat_chg = chg;
+  if (chg) {
+    warned_low = warned_crit = false;
+    if (crit_timer) { sd_event_source_disable_unref(crit_timer); crit_timer = NULL; }
+    return;
+  }
+  char b[160];
+  if (S.bat_crit && pct <= S.bat_crit && !warned_crit) {
+    warned_crit = warned_low = true;
+    const char *w = crit_word();
+    if (w) snprintf(b, sizeof b, "%d%% left. The computer will %s in 1 minute unless you plug it in.", pct, w);
+    else snprintf(b, sizeof b, "%d%% left. Plug in your charger now.", pct);
+    notify_urgent("battery-caution", "Battery critically low", b);
+    if (w && !crit_timer) crit_timer = timer_after(60000, crit_fire, NULL);
+  } else if (S.bat_low && pct <= S.bat_low && !warned_low) {
+    warned_low = true;
+    snprintf(b, sizeof b, "%d%% left. Plug in your charger.", pct);
+    notify_urgent("battery-low", "Battery low", b);
+  }
+}
 void bar_refresh_battery(void) {
   DIR *d = opendir("/sys/class/power_supply");
   struct dirent *e;
@@ -318,7 +355,8 @@ void bar_refresh_battery(void) {
           int c = atoi(cap);
           bool chg = st && (!strcmp(st, "Charging") || !strcmp(st, "Full"));
           snprintf(s, sizeof s, "%s %d%%", chg ? "Chg" : "Bat", c);
-          low = !chg && c <= 15;
+          low = !chg && c <= MAX(S.bat_low, 15);
+          battery_warn(c, chg);
           found = true;
         }
         free(cap); free(st);

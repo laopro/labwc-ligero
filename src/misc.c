@@ -156,9 +156,31 @@ static void screensaver_init(void) {
 
 /* tiempo cumplido mientras algo se reproduce: no bloquear y volver a mirar cada minuto */
 static sd_event_source *recheck[2];
+/* suspender (y luego hibernar si se eligio en Settings), hibernar o apagar, por logind */
+static int can_hib = -1, can_sth = -1;
+static bool logind_can(const char *m) {
+  sd_bus_message *r = NULL;
+  const char *v = NULL;
+  bool ok = G.sys && sd_bus_call_method(G.sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", m, NULL, &r, "") >= 0 &&
+            sd_bus_message_read(r, "s", &v) > 0 && !strcmp(v, "yes");
+  sd_bus_message_unref(r);
+  return ok;
+}
+bool can_hibernate(void) {
+  if (can_hib < 0) can_hib = logind_can("CanHibernate");
+  return can_hib;
+}
+void power_do(const char *what) {
+  const char *m = !strcmp(what, "hibernate") ? "Hibernate" : !strcmp(what, "poweroff") ? "PowerOff" : "Suspend";
+  if (!strcmp(m, "Suspend") && S.hib_after > 0) {
+    if (can_sth < 0) can_sth = logind_can("CanSuspendThenHibernate");
+    if (can_sth) m = "SuspendThenHibernate";
+  }
+  if (!strcmp(m, "Hibernate") && !can_hibernate()) m = "Suspend";
+  if (G.sys) sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", m, NULL, NULL, "b", 0);
+}
 static void idle_act(int which) {
-  if (which) sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Suspend",
-                                      NULL, NULL, "b", 0);
+  if (which) power_do("suspend");
   else lock();
 }
 static int idle_recheck(sd_event_source *s, uint64_t t, void *u) {

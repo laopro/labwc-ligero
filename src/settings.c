@@ -316,6 +316,82 @@ static void share_dialog(void) {
   if (r > 0 && r <= (int)a->len) puts(a->pdata[r - 1]);
 }
 
+/* ---------- energia: bateria e hibernar ---------- */
+static gboolean logind_yes(const char *m) {
+  GDBusConnection *c = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
+  GVariant *r = c ? g_dbus_connection_call_sync(c, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", m, NULL,
+                                                G_VARIANT_TYPE("(s)"), 0, 2000, NULL, NULL) : NULL;
+  const char *v = NULL;
+  if (r) g_variant_get(r, "(&s)", &v);
+  gboolean ok = v && !strcmp(v, "yes");
+  if (r) g_variant_unref(r);
+  if (c) g_object_unref(c);
+  return ok;
+}
+static gboolean has_battery(void) {
+  GDir *d = g_dir_open("/sys/class/power_supply", 0, NULL);
+  const char *n;
+  gboolean r = FALSE;
+  while (d && !r && (n = g_dir_read_name(d))) {
+    char *p = g_build_filename("/sys/class/power_supply", n, "type", NULL), *t = NULL, *sp = g_build_filename("/sys/class/power_supply", n, "scope", NULL), *sc = NULL;
+    g_file_get_contents(p, &t, NULL, NULL);
+    g_file_get_contents(sp, &sc, NULL, NULL);
+    r = t && g_str_has_prefix(t, "Battery") && !(sc && g_str_has_prefix(sc, "Device"));
+    g_free(p); g_free(t); g_free(sp); g_free(sc);
+  }
+  if (d) g_dir_close(d);
+  return r;
+}
+/* el tiempo antes de hibernar lo lee el sistema (systemd): se escribe con sudo en una terminal */
+static void on_hibernate(GtkComboBox *c, gpointer u) {
+  const char *id = gtk_combo_box_get_active_id(c);
+  if (!id) return;
+  int min = atoi(id);
+  g_key_file_set_integer(kf, "power", "hibernate_after", min);
+  changed(FALSE);
+  char *script = min > 0 ? g_strdup_printf("mkdir -p /etc/systemd/sleep.conf.d /etc/systemd/logind.conf.d && "
+                                           "printf '[Sleep]\\nHibernateDelaySec=%dmin\\n' > /etc/systemd/sleep.conf.d/labwc-ligero.conf && "
+                                           "printf '[Login]\\nHandleLidSwitch=suspend-then-hibernate\\n' > /etc/systemd/logind.conf.d/labwc-ligero.conf && "
+                                           "systemctl kill -s HUP systemd-logind", min)
+                         : g_strdup("rm -f /etc/systemd/sleep.conf.d/labwc-ligero.conf /etc/systemd/logind.conf.d/labwc-ligero.conf && "
+                                    "systemctl kill -s HUP systemd-logind");
+  char *cmd = g_strdup_printf("echo 'Saving the sleep setting for the whole system (asks for your password).'; echo; "
+                              "if sudo sh -c \"%s\"; then echo Done.; else echo 'Not saved.'; fi; sleep 2", script);
+  const char *v[] = {"foot", "-T", "Sleep settings", "-W", "70x8", "sh", "-c", cmd, NULL};
+  g_spawn_async(NULL, (char **)v, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+  g_free(script); g_free(cmd);
+}
+static void power_page(GtkWidget *b) {
+  gboolean hib = logind_yes("CanHibernate");
+  if (has_battery()) {
+    section(b, "Battery");
+    combo(b, "Low battery warning", NULL, "battery", "low", "15", FALSE, "0", "Off", "10", "At 10%", "15", "At 15%", "20", "At 20%", "25", "At 25%",
+          "30", "At 30%", NULL);
+    combo(b, "Critical battery level", NULL, "battery", "critical", "5", FALSE, "0", "Off", "3", "3%", "5", "5%", "7", "7%", "10", "10%", NULL);
+    if (hib)
+      combo(b, "At critical level", "One minute after the warning, if it's still unplugged", "battery", "critical_action", "suspend", FALSE, "suspend",
+            "Sleep", "hibernate", "Hibernate", "poweroff", "Shut down", "none", "Only warn", NULL);
+    else
+      combo(b, "At critical level", "One minute after the warning, if it's still unplugged", "battery", "critical_action", "suspend", FALSE, "suspend",
+            "Sleep", "poweroff", "Shut down", "none", "Only warn", NULL);
+  }
+  section(b, "Hibernate");
+  if (!hib) {
+    GtkWidget *l = gtk_label_new("Not available");
+    gtk_style_context_add_class(gtk_widget_get_style_context(l), "dim");
+    row(b, "Hibernate", "This computer can't hibernate (it needs swap on disk as big as the RAM)", l);
+    return;
+  }
+  GtkWidget *c = gtk_combo_box_text_new();
+  const char *opt[][2] = {{"0", "Never"}, {"30", "30 minutes"}, {"60", "1 hour"}, {"120", "2 hours"}, {"180", "3 hours"}, {"360", "6 hours"}};
+  for (guint i = 0; i < G_N_ELEMENTS(opt); i++) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c), opt[i][0], opt[i][1]);
+  char *cur = g_strdup_printf("%d", iget("power", "hibernate_after", 0));
+  if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(c), cur)) { gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c), cur, cur); gtk_combo_box_set_active_id(GTK_COMBO_BOX(c), cur); }
+  g_free(cur);
+  g_signal_connect(c, "changed", G_CALLBACK(on_hibernate), NULL);
+  row(b, "Hibernate after sleeping for", "Saves everything to disk and turns off, so a sleeping laptop doesn't run out of battery", c);
+}
+
 static void update_now(void) {
   char *cmd = g_build_filename(g_get_home_dir(), ".local/bin/labwc-ligero", NULL);
   const char *v[] = {"foot", "-T", "Update", "sh", "-c", "\"$0\" update; echo; printf 'Press Enter to close'; read x", cmd, NULL};
@@ -1006,6 +1082,7 @@ int main(int argc, char **argv) {
         "15", "15 minutes", "30", "30 minutes", "60", "1 hour", NULL);
   combo(b, "Sleep after", NULL, "power", "suspend_minutes", "30", FALSE, "0", "Never", "15", "15 minutes", "30", "30 minutes", "60", "1 hour", "120",
         "2 hours", NULL);
+  power_page(b);
 
   /* Pantallas */
   b = page(st, "Display", "Display");

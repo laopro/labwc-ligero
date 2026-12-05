@@ -47,6 +47,8 @@ struct Settings {
   int bar_h, font_px;
   bool bar_top, clock24, show_date, show_bt, show_layout, show_power, show_desk;
   int lock_min, suspend_min;
+  int bat_low, bat_crit, hib_after; /* % y minutos; 0 = no */
+  char bat_action[16];             /* suspend, hibernate, poweroff, none */
   int notif_timeout; /* segundos */
   bool notif_top;
   int clip_max;
@@ -253,6 +255,11 @@ void snip_start(bool wait);
 void snip_close(void);
 bool snip_open(void);
 void snip_key(uint32_t sym);
+
+/* misc.c: energia */
+void power_do(const char *what); /* suspend, hibernate, poweroff */
+bool can_hibernate(void);
+void notify_urgent(const char *icon, const char *summary, const char *body);
 
 /* misc.c */
 void wall_create(Output *o);

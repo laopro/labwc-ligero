@@ -484,6 +484,13 @@ static const sd_bus_vtable NOTIF_VT[] = {
     SD_BUS_VTABLE_END};
 
 /* avisos propios (automontaje) sin pasar por D-Bus */
+void notify_urgent(const char *icon, const char *summary, const char *body) { /* bateria: sale aunque este "No molestar" */
+  Note *n = calloc(1, sizeof *n);
+  n->value = -1;
+  n->app = strdup("Power"); n->icon = strdup(icon); n->summary = strdup(summary); n->body = strdup(body ? body : "");
+  show(n, 0, -1, 1);
+  history_add(n);
+}
 void notify_local(const char *icon, const char *summary, const char *body) {
   Note *n = calloc(1, sizeof *n);
   n->value = -1;

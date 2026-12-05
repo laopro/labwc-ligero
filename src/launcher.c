@@ -47,7 +47,7 @@ static struct {
 
 bool launcher_open(void) { return L.open; }
 
-static int rows_visible(void) { return L.mode == L_APPS ? S.menu_rows : L.mode == L_CLIP ? S.clip_rows : 5; }
+static int rows_visible(void) { return L.mode == L_APPS ? S.menu_rows : L.mode == L_CLIP ? S.clip_rows : MAX(1, L.nidx); }
 static int row_h(void) { return L.mode == L_CLIP ? CLIP_ROW_H : ROW_H; }
 static bool has_search(void) { return L.mode == L_APPS || L.mode == L_CLIP; }
 static int list_y(void) { return PAD + (has_search() ? SEARCH_H + 6 : 0) + (L.msg[0] ? MSG_H : 0); }
@@ -225,7 +225,8 @@ static void launch(App *a) {
 /* ================= menu de energia ================= */
 static const char *const PWR[][3] = {
     {"Lock", "system-lock-screen", "\"$HOME\"/.config/labwc/lock"},
-    {"Suspend", "system-suspend", "systemctl suspend"},
+    {"Suspend", "system-suspend", "@suspend"},
+    {"Hibernate", "system-hibernate", "@hibernate"}, /* solo si el equipo puede */
     {"Log out", "system-log-out", "labwc --exit"},
     {"Restart", "system-reboot", "systemctl reboot"},
     {"Shut down", "system-shutdown", "systemctl poweroff"},
@@ -363,12 +364,13 @@ static void refilter(void) {
   free(L.idx);
   L.idx = NULL;
   L.nidx = 0;
-  int total = L.mode == L_APPS ? L.napps : L.mode == L_CLIP ? L.nclips : 5;
+  int total = L.mode == L_APPS ? L.napps : L.mode == L_CLIP ? L.nclips : 6;
   L.idx = malloc(MAX(1, total) * sizeof *L.idx);
   for (int i = 0; i < total; i++) {
     bool ok = true;
     if (L.mode == L_APPS) ok = app_score(&L.apps[i]) > 0;
     else if (L.mode == L_CLIP && L.q[0]) ok = ci_has(L.clips[i].text, L.q);
+    else if (L.mode != L_CLIP && i == 2) ok = can_hibernate();
     if (ok) L.idx[L.nidx++] = i;
   }
   if (L.mode == L_APPS) qsort(L.idx, L.nidx, sizeof *L.idx, cmp_app);
@@ -446,7 +448,8 @@ static void activate(void) {
   int i = L.idx[L.sel];
   if (L.mode == L_CLIP) { clip_use(&L.clips[i]); launcher_close(); return; }
   const char *cmd = PWR[i][2];
-  if (i == 2 && !getenv("LABWC_PID")) cmd = "pkill -x dwl-bin || pkill -x dwl";
+  if (cmd[0] == '@') { launcher_close(); power_do(cmd + 1); return; }
+  if (i == 3 && !getenv("LABWC_PID")) cmd = "pkill -x dwl-bin || pkill -x dwl";
   const char *v[] = {"sh", "-c", cmd, NULL};
   launcher_close();
   spawn(v, -1);
@@ -578,10 +581,10 @@ static void open_mode(int mode) {
     snprintf(L.msg, sizeof L.msg, "%s · Del delete · Ctrl+P pin · Ctrl+Shift+Del clear all", S.clip_paste ? "Enter paste" : "Enter copy");
   } else if (mode == L_SHUTDOWN) {
     snprintf(L.msg, sizeof L.msg, "What do you want to do?");
-    L.sel = 4;
+    L.sel = 99;
   }
   refilter();
-  if (mode == L_SHUTDOWN) { L.sel = 4; L.top = 0; }
+  if (mode == L_SHUTDOWN) { L.sel = L.nidx - 1; L.top = 0; } /* "Shut down" marcado */
   L.open = true;
   surf_init(&L.surf);
   L.surf.paint = l_paint;
