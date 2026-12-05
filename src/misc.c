@@ -7,7 +7,8 @@
 
 /* ---------- fondo ----------
  * Color: buffer de 1x1 estirado (casi 0 memoria). Imagen: se decodifica, se escala y el
- * buffer se libera en cuanto el compositor lo suelta. Los clics pasan a labwc (menu.xml). */
+ * buffer se libera en cuanto el compositor lo suelta. La imagen va en 16 bits con tramado: se ve
+ * practicamente igual y la textura que guarda el compositor ocupa la mitad. Los clics pasan a labwc. */
 typedef struct { void *data; size_t size; } Shm;
 static void released(void *p, struct wl_buffer *b) {
   Shm *s = p;
@@ -16,14 +17,15 @@ static void released(void *p, struct wl_buffer *b) {
   wl_buffer_destroy(b);
 }
 static const struct wl_buffer_listener REL = {released};
-static struct wl_buffer *one_shot(int w, int h, uint32_t **px) {
-  size_t size = (size_t)w * h * 4;
+static struct wl_buffer *one_shot(int w, int h, bool half, uint32_t **px) {
+  int stride = half ? (w * 2 + 3) & ~3 : w * 4;
+  size_t size = (size_t)stride * h;
   int fd = memfd_create("wallpaper", MFD_CLOEXEC);
   if (fd < 0 || ftruncate(fd, size) < 0) { if (fd >= 0) close(fd); return NULL; }
   void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (data == MAP_FAILED) { close(fd); return NULL; }
   struct wl_shm_pool *pool = wl_shm_create_pool(G.shm, fd, size);
-  struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
+  struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, stride, half ? WL_SHM_FORMAT_RGB565 : WL_SHM_FORMAT_XRGB8888);
   wl_shm_pool_destroy(pool);
   close(fd);
   Shm *s = malloc(sizeof *s);
@@ -45,13 +47,15 @@ static void wall_draw(Surf *f) {
   int sc = f->out ? f->out->scale : 1, W = f->w * sc, H = f->h * sc;
   uint32_t *px;
   struct wl_buffer *b = NULL;
-  if (s && *s && *s != '#' && (b = one_shot(W, H, &px))) {
-    pixman_image_t *dst = pixman_image_create_bits(PIXMAN_x8r8g8b8, W, H, px, W * 4);
+  bool half = G.rgb565;
+  if (s && *s && *s != '#' && (b = one_shot(W, H, half, &px))) {
+    pixman_image_t *dst = pixman_image_create_bits(half ? PIXMAN_r5g6b5 : PIXMAN_x8r8g8b8, W, H, px, half ? (W * 2 + 3) & ~3 : W * 4);
+    if (half) pixman_image_set_dither(dst, PIXMAN_DITHER_ORDERED_BLUE_NOISE_64); /* sin franjas en los degradados */
     bool ok = image_cover(s, dst);
     pixman_image_unref(dst);
     if (!ok) { released(wl_buffer_get_user_data(b), b); b = NULL; }
   }
-  if (!b && (b = one_shot(1, 1, &px))) *px = parse_color(s);
+  if (!b && (b = one_shot(1, 1, false, &px))) *px = parse_color(s);
   free(s);
   malloc_trim(0); /* devolver la memoria de decodificar la imagen */
   if (!b) return;

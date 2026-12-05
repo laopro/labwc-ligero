@@ -114,6 +114,7 @@ struct G {
   struct wl_registry *reg;
   struct wl_compositor *comp;
   struct wl_shm *shm;
+  bool rgb565; /* el compositor acepta buffers de 16 bits (fondo a la mitad de memoria) */
   struct zwlr_layer_shell_v1 *layer;
   struct xdg_wm_base *wm;
   struct wp_viewporter *vp;

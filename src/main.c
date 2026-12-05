@@ -537,6 +537,9 @@ static void o_name(void *d, struct wl_output *o, const char *n) { snprintf(((Out
 static void o_desc(void *d, struct wl_output *o, const char *n) {}
 static const struct wl_output_listener OUT_EV = {o_geometry, o_mode, o_done, o_scale, o_name, o_desc};
 
+static void shm_format(void *d, struct wl_shm *s, uint32_t f) { if (f == WL_SHM_FORMAT_RGB565) G.rgb565 = true; }
+static const struct wl_shm_listener SHM_EV = {shm_format};
+
 static void wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial) { xdg_wm_base_pong(wm, serial); }
 static const struct xdg_wm_base_listener WM_EV = {wm_ping};
 
@@ -544,7 +547,7 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
 #define IS(x) !strcmp(iface, x##_interface.name)
 #define BIND(x, v) wl_registry_bind(r, name, &x##_interface, MIN(ver, v))
   if (IS(wl_compositor)) G.comp = BIND(wl_compositor, 4);
-  else if (IS(wl_shm)) G.shm = BIND(wl_shm, 1);
+  else if (IS(wl_shm)) { G.shm = BIND(wl_shm, 1); wl_shm_add_listener(G.shm, &SHM_EV, NULL); }
   else if (IS(zwlr_layer_shell_v1)) G.layer = BIND(zwlr_layer_shell_v1, 4);
   else if (IS(xdg_wm_base)) { G.wm = BIND(xdg_wm_base, 2); xdg_wm_base_add_listener(G.wm, &WM_EV, NULL); }
   else if (IS(wp_viewporter)) G.vp = BIND(wp_viewporter, 1);
