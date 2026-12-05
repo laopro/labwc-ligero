@@ -44,7 +44,7 @@
     <keybind key="C-S-Left"><action name="Execute" command="playerctl previous"/></keybind>
   </keyboard>
   <snapping>
-    <range>10</range>
+    <range inner="10" outer="10"/>
     <cornerRange>50</cornerRange>
     <topMaximize>yes</topMaximize>
   </snapping>
