@@ -1978,11 +1978,10 @@ static void nsvg__parseStyle(NSVGparser* p, const char* str)
 		while(*str && *str != ';') ++str;
 		end = str;
 
-		// Right Trim
-		while (end > start &&  (*end == ';' || nsvg__isspace(*end))) --end;
-		++end;
+		// Right Trim (labwc-ligero: sin leer un byte de mas cuando el trozo esta vacio, p. ej. "a:b;")
+		while (end > start && (end[-1] == ';' || nsvg__isspace(end[-1]))) --end;
 
-		nsvg__parseNameValue(p, start, end);
+		if (end > start) nsvg__parseNameValue(p, start, end);
 		if (*str) ++str;
 	}
 }

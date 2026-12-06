@@ -63,6 +63,9 @@ setk osd.window-switcher.style-thumbnail.item.icon.size 40
 setk osd.window-switcher.style-thumbnail.item.active.bg.color "#353a45"
 setk osd.window-switcher.style-thumbnail.item.active.border.color "#$accent"
 setk osd.window-switcher.style-thumbnail.item.active.border.width 2
+setk osd.window-switcher.style-classic.item.active.bg.color "#$accent"
+setk osd.window-switcher.style-classic.item.active.border.color "#$accent"
+setk menu.items.active.bg.color "#$accent"
 
 # ---- GTK: solo si no hay KDE (KDE comparte estos archivos y se deja como esta) ----
 if ! command -v plasmashell >/dev/null; then

@@ -252,9 +252,32 @@ static void surf_render(Surf *f) {
   Ctx c = {b->img, f->scale};
   f->paint(f, &c);
   f->dirty = false;
+  /* Ahorro de bateria: comparar con el dibujo anterior por cuadros de 64 px. Si nada cambio no se manda nada
+   * (labwc ni se entera); si cambio un pedazo, solo ese se sube a la GPU. */
+  int ntx = (W + 63) / 64, nty = (H + 63) / 64, x0 = ntx, y0 = nty, x1 = -1, y1 = -1;
+  bool full = f->force || !f->tiles || f->ntx != ntx || f->nty != nty;
+  if (!f->tiles || f->ntx != ntx || f->nty != nty) {
+    free(f->tiles);
+    f->tiles = calloc((size_t)ntx * nty, sizeof *f->tiles);
+    f->ntx = ntx; f->nty = nty;
+  }
+  const uint32_t *px = b->data;
+  for (int ty = 0; ty < nty && f->tiles; ty++)
+    for (int tx = 0; tx < ntx; tx++) {
+      uint32_t h = 2166136261u;
+      for (int y = ty * 64; y < MIN(H, ty * 64 + 64); y++) {
+        const uint32_t *r = px + (size_t)y * W;
+        for (int x = tx * 64; x < MIN(W, tx * 64 + 64); x++) h = (h ^ r[x]) * 16777619u;
+      }
+      uint32_t *t = &f->tiles[ty * ntx + tx];
+      if (*t != h) { *t = h; x0 = MIN(x0, tx); x1 = MAX(x1, tx); y0 = MIN(y0, ty); y1 = MAX(y1, ty); }
+    }
+  f->force = false;
+  if (!full && x1 < 0) return; /* identico a lo que ya se ve */
   wl_surface_set_buffer_scale(f->s, f->scale);
   wl_surface_attach(f->s, b->b, 0, 0);
-  wl_surface_damage_buffer(f->s, 0, 0, W, H);
+  if (full || !f->tiles) wl_surface_damage_buffer(f->s, 0, 0, W, H);
+  else wl_surface_damage_buffer(f->s, x0 * 64, y0 * 64, (x1 - x0 + 1) * 64, (y1 - y0 + 1) * 64);
   wl_surface_commit(f->s);
   b->busy = true;
 }
@@ -269,7 +292,7 @@ static void ls_configure(void *d, struct zwlr_layer_surface_v1 *ls, uint32_t ser
   if (h) f->h = h;
   f->configured = true;
   if (f->on_configure) { if (changed) f->on_configure(f); else wl_surface_commit(f->s); }
-  else { if (changed && f->on_resize) f->on_resize(f); f->dirty = true; }
+  else { if (changed && f->on_resize) f->on_resize(f); f->dirty = true; f->force = true; }
 }
 static void ls_closed(void *d, struct zwlr_layer_surface_v1 *ls) {
   Surf *f = d;
@@ -285,7 +308,7 @@ static void s_enter(void *d, struct wl_surface *s, struct wl_output *wo) {
   Output *o;
   wl_list_for_each(o, &G.outputs, link) if (o->wl == wo) {
     f->out = o;
-    if (f->scale != o->scale) { f->scale = o->scale; f->dirty = true; }
+    if (f->scale != o->scale) { f->scale = o->scale; f->dirty = true; f->force = true; }
   }
 }
 static void s_leave(void *d, struct wl_surface *s, struct wl_output *wo) {}
@@ -326,6 +349,7 @@ static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
   xdg_surface_ack_configure(xs, serial);
   f->configured = true;
   f->dirty = true;
+  f->force = true;
 }
 static const struct xdg_surface_listener XS_EV = {xs_configure};
 static void xp_configure(void *d, struct xdg_popup *p, int32_t x, int32_t y, int32_t w, int32_t h) {
@@ -375,6 +399,8 @@ void surf_destroy(Surf *f) {
   if (f->s) wl_surface_destroy(f->s);
   buf_free(&f->buf[0]);
   buf_free(&f->buf[1]);
+  free(f->tiles);
+  f->tiles = NULL;
   f->xp = NULL; f->xs = NULL; f->ls = NULL; f->s = NULL;
   f->configured = false;
 }
@@ -408,6 +434,7 @@ static void key_dispatch(uint32_t key) {
   xkb_state_key_get_utf8(xkb_st, key + 8, u, sizeof u);
   if (snip_open()) snip_key(sym);
   else if (launcher_open()) launcher_key(sym, u);
+  else if (menu_is_open()) menu_key(sym);
   else pane_key(sym, u);
 }
 static void rep_stop(void) {
@@ -456,6 +483,7 @@ void kb_acquire(void) {
   kb_bind();
 }
 void kb_release(void) {
+  if (launcher_open() || snip_open() || pane_open() || menu_is_open()) return; /* otro lo sigue usando */
   want_kb = false;
   rep_stop();
   if (kbd) { wl_keyboard_release(kbd); kbd = NULL; }
@@ -519,6 +547,35 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
 static void seat_name(void *d, struct wl_seat *s, const char *n) {}
 static const struct wl_seat_listener SEAT_EV = {seat_caps, seat_name};
 
+/* ---------- arrastrar y soltar: solo para saber sobre que boton de la barra pasa el archivo ---------- */
+static struct wl_data_offer *dnd_offer, *new_offer;
+static Surf *dnd_surf;
+static void dnd_drop_offer(void) {
+  if (dnd_offer) wl_data_offer_destroy(dnd_offer);
+  dnd_offer = NULL; dnd_surf = NULL;
+  bar_dnd_end();
+}
+static void dd_offer(void *d, struct wl_data_device *dd, struct wl_data_offer *o) {
+  if (new_offer) wl_data_offer_destroy(new_offer); /* nunca se uso */
+  new_offer = o;
+}
+static void dd_enter(void *d, struct wl_data_device *dd, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o) {
+  dnd_drop_offer();
+  dnd_offer = o;
+  if (o == new_offer) new_offer = NULL;
+  dnd_surf = s ? wl_surface_get_user_data(s) : NULL;
+  if (dnd_surf && dnd_surf->data) bar_dnd_motion(dnd_surf, wl_fixed_to_int(x), wl_fixed_to_int(y));
+}
+static void dd_leave(void *d, struct wl_data_device *dd) { dnd_drop_offer(); }
+static void dd_motion(void *d, struct wl_data_device *dd, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+  if (dnd_surf && dnd_surf->data) bar_dnd_motion(dnd_surf, wl_fixed_to_int(x), wl_fixed_to_int(y));
+}
+static void dd_drop(void *d, struct wl_data_device *dd) { dnd_drop_offer(); }
+static void dd_selection(void *d, struct wl_data_device *dd, struct wl_data_offer *o) { /* portapapeles: no nos interesa */
+  if (o && o == new_offer) { wl_data_offer_destroy(o); new_offer = NULL; }
+}
+static const struct wl_data_device_listener DD_EV = {dd_offer, dd_enter, dd_leave, dd_motion, dd_drop, dd_selection};
+
 /* ---------- pantallas ---------- */
 static void o_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp, const char *mk, const char *md, int32_t t) {}
 static void o_mode(void *d, struct wl_output *o, uint32_t f, int32_t w, int32_t h, int32_t r) {}
@@ -556,6 +613,7 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
   else if (IS(wp_cursor_shape_manager_v1)) G.cursor = BIND(wp_cursor_shape_manager_v1, 1);
   else if (IS(ext_idle_notifier_v1)) G.idle = BIND(ext_idle_notifier_v1, 1);
   else if (IS(ext_data_control_manager_v1)) G.dctl = BIND(ext_data_control_manager_v1, 1);
+  else if (IS(wl_data_device_manager)) G.ddm = BIND(wl_data_device_manager, 3);
   else if (IS(wl_seat) && !G.seat) { G.seat = BIND(wl_seat, 7); wl_seat_add_listener(G.seat, &SEAT_EV, NULL); }
   else if (IS(wl_output)) {
     Output *o = calloc(1, sizeof *o);
@@ -689,6 +747,7 @@ int main(void) {
   if (sd_bus_open_user(&G.user) >= 0) sd_bus_attach_event(G.user, G.ev, 0);
   if (sd_bus_open_system(&G.sys) >= 0) sd_bus_attach_event(G.sys, G.ev, 0);
 
+  if (G.ddm && G.seat) wl_data_device_add_listener(wl_data_device_manager_get_data_device(G.ddm, G.seat), &DD_EV, NULL);
   tasks_init();
   if (G.user) { notify_init(); tray_init(); }
   if (G.sys) mount_init();
@@ -699,7 +758,7 @@ int main(void) {
 
   sd_event_add_io(G.ev, NULL, wl_display_get_fd(G.dpy), EPOLLIN, on_wayland, NULL);
   sd_event_add_post(G.ev, NULL, on_post, NULL);
-  sd_event_add_time(G.ev, &tick, CLOCK_REALTIME, next_tick(), 20000, on_tick, NULL);
+  sd_event_add_time(G.ev, &tick, CLOCK_REALTIME, next_tick(), 250000, on_tick, NULL); /* hasta 0.25 s tarde: deja juntar despertares */
   sd_event_source_set_enabled(tick, SD_EVENT_ON);
   sd_event_add_signal(G.ev, NULL, SIGCHLD, on_sigchld, NULL);
   fifo_init();

@@ -1,0 +1,49 @@
+#!/bin/sh
+# Compila foot (la misma version que trae el sistema) con un auto-scroll mas suave al seleccionar texto
+# arrastrando fuera de la ventana: foot original acelera muchisimo con la distancia.
+# Queda en ~/.local/bin/foot (tiene prioridad sobre /usr/bin/foot). Si algo falla, se queda el foot normal.
+# Uso: foot-scroll [--force]
+set -eu
+SYS=/usr/bin/foot
+OUT="$HOME/.local/bin/foot"
+STATE="${XDG_DATA_HOME:-$HOME/.local/share}/labwc-ligero/foot-scroll"
+W="${XDG_CACHE_HOME:-$HOME/.cache}/labwc-ligero/foot-build"
+[ -x "$SYS" ] || exit 0
+ver=$("$SYS" --version | sed -n 's/^foot version: \([0-9.]*\).*/\1/p')
+[ -n "$ver" ] || exit 0
+REV=2   # subir si cambia la formula de abajo
+[ "${1:-}" != --force ] && [ -x "$OUT" ] && [ "$(cat "$STATE" 2>/dev/null)" = "$ver $REV" ] && exit 0
+
+rm -rf "$W"; mkdir -p "$W"; cd "$W"
+trap 'cd /; rm -rf "$W"' EXIT
+get() { curl -fsSL --retry 2 -o "$2" "$1" || wget -qO "$2" "$1"; }
+get "https://codeberg.org/dnkl/foot/archive/$ver.tar.gz" foot.tar.gz
+tar xzf foot.tar.gz
+cd foot
+
+# 12 lineas/s al salir apenas del borde, subiendo poco a poco hasta 40 lineas/s si te alejas mucho
+grep -q '400000000 / (divisor > 0 ? divisor : 1)' input.c || { echo "foot $ver: codigo distinto, no se parcha"; exit 1; }
+sed -i 's|400000000 / (divisor > 0 ? divisor : 1)|(int)(1000000000.0 / (12.0 + fmin(28.0, distance / (term->scale > 0 ? term->scale : 1) / 5.0))) + 0 * divisor|' input.c
+grep -q '^#include <math.h>' input.c || sed -i '0,/^#include/s//#include <math.h>\n#include/' input.c
+
+# meson y ninja: los del sistema o, si no hay, en un entorno de python aparte
+if ! command -v meson >/dev/null || ! command -v ninja >/dev/null; then
+  V="${XDG_CACHE_HOME:-$HOME/.cache}/labwc-ligero/meson"
+  [ -x "$V/bin/meson" ] || { python3 -m venv "$V" && "$V/bin/pip" -q install meson ninja; }
+  PATH="$V/bin:$PATH"
+fi
+# tllist (solo cabecera) si el sistema no lo tiene
+if ! pkg-config --exists tllist; then
+  get https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz tl.tar.gz
+  mkdir -p "$W/tl" "$W/pc"; tar xzf tl.tar.gz -C "$W/tl"
+  printf 'Name: tllist\nDescription: tllist\nVersion: 1.1.0\nCflags: -I%s\n' "$W/tl/tllist" > "$W/pc/tllist.pc"
+  export PKG_CONFIG_PATH="$W/pc${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
+meson setup build --buildtype=release -Db_lto=true -Ddocs=disabled -Dtests=false -Dterminfo=disabled -Dthemes=false --wrap-mode=nodownload >/dev/null
+ninja -C build foot >/dev/null
+strip build/foot 2>/dev/null || true
+build/foot --version >/dev/null
+mkdir -p "${OUT%/*}" "${STATE%/*}"
+install -m755 build/foot "$OUT.new" && mv -f "$OUT.new" "$OUT"
+echo "$ver $REV" > "$STATE"
+echo "foot $ver con auto-scroll suave instalado en $OUT"

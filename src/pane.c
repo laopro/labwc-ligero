@@ -744,7 +744,8 @@ static void wifi_act(Row *r, int part) {
   }
 }
 void pane_key(uint32_t sym, const char *utf8) {
-  if (!P.open || !P.asking[0]) return;
+  if (!P.open) return;
+  if (!P.asking[0]) { if (sym == XKB_KEY_Escape) pane_close(); return; }
   size_t n = strlen(P.pw);
   if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) { wifi_send(); return; }
   if (sym == XKB_KEY_Escape) { P.asking[0] = 0; P.pw[0] = 0; rebuild(); return; }
@@ -957,8 +958,8 @@ void pane_close(void) {
   P.drag = P.hover = -1;
   P.asking[0] = 0;
   explicit_bzero(P.pw, sizeof P.pw);
+  kb_release();
   if (P.kb) {
-    kb_release();
     P.kb = false;
     if (P.bar && P.bar->ls) {
       zwlr_layer_surface_v1_set_keyboard_interactivity(P.bar->ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
@@ -969,6 +970,7 @@ void pane_close(void) {
   free(wifi_nets); wifi_nets = NULL;
   free(wifi_known); wifi_known = NULL;
   bar_set_layer();
+  malloc_trim(0); /* lo que se abrio y se cerro vuelve al sistema */
 }
 
 void pane_toggle(int kind, Surf *bar, int ax, int aw) {
@@ -1000,6 +1002,7 @@ void pane_toggle(int kind, Surf *bar, int ax, int aw) {
   P.surf.closed = pane_done;
   bar_set_layer();
   surf_popup(&P.surf, bar, ax, 0, aw, BAR_H, PW, P.h, !S.bar_top);
+  kb_acquire(); /* Esc cierra */
   if (kind == PANE_NET) { /* lista fresca en segundo plano */
     const char *a[] = {"nmcli", "device", "wifi", "list", "--rescan", "auto", NULL};
     capture(a, wifi_refresh_done, NULL);

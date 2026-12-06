@@ -49,7 +49,7 @@ static void shorts_load(const char *dir) {
     char **l = g_strsplit(t, "\n", -1);
     for (int i = 0; l[i]; i++) {
       char **f = g_strsplit(l[i], "\t", 3);
-      if (g_strv_length(f) == 3 && (f[0][0] == 'c' || f[0][0] == 'd') && kb_valid(f[1]) && (f[0][0] == 'c' || !*f[2] || kb_valid(f[2])))
+      if (g_strv_length(f) == 3 && (f[0][0] == 'c' || (f[0][0] == 'd' && kb_valid(f[2]))) && kb_valid(f[1]))
         short_add(f[0][0], f[1], f[2]);
       g_strfreev(f);
     }
@@ -129,8 +129,13 @@ static const char *NAMES[][2] = {
     {"C-A-t", "Terminal (second shortcut)"}, {"C-S-Escape", "Task manager"}, {"W-l", "Lock the screen"}, {"Print", "Screenshot of the whole screen"},
     {"W-S-s", "Screenshot of an area"}, {"W-v", "Clipboard history"}, {"W-d", "Show desktop"}, {"W-Up", "Window up / maximize"},
     {"W-Down", "Window down / minimize"}, {"W-Left", "Window to the left half"}, {"W-Right", "Window to the right half"},
-    {"W-S-Left", "Window to the screen on the left"}, {"W-S-Right", "Window to the screen on the right"}, {"C-S-Up", "Volume up"},
-    {"C-S-Down", "Volume down"}, {"C-S-space", "Play / pause"}, {"C-S-Right", "Next song"}, {"C-S-Left", "Previous song"}};
+    {"W-S-Left", "Window to the screen on the left"}, {"W-S-Right", "Window to the screen on the right"}, {"W-C-t", "Window always on top"}, {"C-S-Up", "Volume up"},
+    {"C-S-Down", "Volume down"}, {"C-S-space", "Play / pause"}, {"C-S-Right", "Next song"}, {"C-S-Left", "Previous song"},
+    {"W-p", "Display settings"}, {"W-i", "Settings"}, {"W-Pause", "About this computer"}, {"W-a", "Wi-Fi and network"},
+    {"W-k", "Bluetooth devices"}, {"W-n", "Notifications"}, {"W-x", "Power menu"}, {"W-s", "Search apps"}, {"W-r", "Run (Start menu)"},
+    {"W-m", "Minimize everything"}, {"W-Tab", "Switch windows"}, {"W-Print", "Screenshot (second shortcut)"},
+    {"W-1", "Taskbar app 1"}, {"W-2", "Taskbar app 2"}, {"W-3", "Taskbar app 3"}, {"W-4", "Taskbar app 4"}, {"W-5", "Taskbar app 5"},
+    {"W-6", "Taskbar app 6"}, {"W-7", "Taskbar app 7"}, {"W-8", "Taskbar app 8"}, {"W-9", "Taskbar app 9"}};
 static const char *base_name(const char *key) {
   for (guint i = 0; i < G_N_ELEMENTS(NAMES); i++) if (kb_same(NAMES[i][0], key)) return NAMES[i][1];
   return NULL;
@@ -180,10 +185,7 @@ static const char *key_user(const char *key, const void *skip, Base **bo, Short 
 static void key_free(const char *key, const void *skip) { /* dejar libre una tecla antes de asignarla */
   Base *b;
   Short *s;
-  while (key_user(key, skip, &b, &s)) {
-    if (s) g_ptr_array_remove(shorts, s);
-    else default_set(b->key, "");
-  }
+  while (key_user(key, skip, &b, &s) && s) g_ptr_array_remove(shorts, s);
 }
 
 typedef struct {
@@ -202,10 +204,12 @@ static char *cap_combo(Capture *c) {
 static void cap_check(Capture *c) {
   char *k = cap_combo(c), *lbl = k ? kb_label(k) : g_strdup("Press the keys...");
   gtk_button_set_label(GTK_BUTTON(c->keyl), lbl);
-  const char *msg = "", *who = k ? key_user(k, c->skip, NULL, NULL) : NULL;
+  Base *bo = NULL;
+  const char *msg = "", *who = k ? key_user(k, c->skip, &bo, NULL) : NULL;
   gboolean ok = k != NULL;
   char *tmp = NULL;
   if (k && strlen(k) == 1) { msg = "Add Super, Ctrl or Alt: a single letter would block typing."; ok = FALSE; }
+  else if (bo) { msg = tmp = g_strdup_printf("Already used by \"%s\". Change that one first or pick another combination.", who); ok = FALSE; }
   else if (who) msg = tmp = g_strdup_printf("Now used by: %s. It will be replaced.", who);
   if (c->cmd && !*gtk_entry_get_text(GTK_ENTRY(c->cmd))) ok = FALSE;
   gtk_label_set_text(GTK_LABEL(c->warn), msg);
@@ -333,8 +337,14 @@ static void base_edit(GtkWidget *w, Base *b) {
   g_free(k);
   keys_save();
 }
-static void base_off(GtkWidget *w, Base *b) { default_set(b->key, ""); keys_save(); }
-static void base_reset(GtkWidget *w, Base *b) { key_free(b->key, b); default_set(b->key, NULL); keys_save(); }
+static void base_reset(GtkWidget *w, Base *b) {
+  Base *other = NULL;
+  key_free(b->key, b);
+  key_user(b->key, b, &other, NULL);
+  if (other) default_set(other->key, NULL); /* si otro del sistema tenia esa tecla, tambien vuelve a la suya */
+  default_set(b->key, NULL);
+  keys_save();
+}
 static void custom_edit(GtkWidget *w, Short *s) {
   char *k = capture_dialog(w, s->val, s, NULL);
   if (!k) return;
@@ -361,9 +371,15 @@ static void key_row(const char *title, const char *key, GCallback edit, GCallbac
   GtkWidget *b = small(l, "Change", edit, data);
   gtk_widget_set_size_request(b, 190, -1);
   gtk_box_pack_start(GTK_BOX(h), b, FALSE, FALSE, 0);
-  GtkWidget *x = small(s_label, s_tip, second, data);
-  gtk_widget_set_size_request(x, 40, -1);
-  gtk_box_pack_start(GTK_BOX(h), x, FALSE, FALSE, 0);
+  if (second) {
+    GtkWidget *x = small(s_label, s_tip, second, data);
+    gtk_widget_set_size_request(x, 40, -1);
+    gtk_box_pack_start(GTK_BOX(h), x, FALSE, FALSE, 0);
+  } else {
+    GtkWidget *x = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(x, 40, -1);
+    gtk_box_pack_start(GTK_BOX(h), x, FALSE, FALSE, 0);
+  }
   row(keys_box, title, NULL, h);
   g_free(l);
 }
@@ -379,14 +395,14 @@ static void keys_fill(void) {
   GtkWidget *add = small("Add shortcut...", NULL, G_CALLBACK(custom_add), NULL);
   gtk_widget_set_halign(add, GTK_ALIGN_START);
   gtk_box_pack_start(GTK_BOX(keys_box), add, FALSE, FALSE, 2);
-  section(keys_box, "Desktop shortcuts");
+  section(keys_box, "System shortcuts (can be changed, not removed)");
   for (guint i = 0; i < bases->len; i++) {
     Base *b = bases->pdata[i];
     const char *n = base_name(b->key);
     if (!n) continue; /* teclas fisicas de volumen, brillo... */
     gboolean mod = short_default(b->key) != NULL;
-    key_row(n, base_current(b), G_CALLBACK(base_edit), mod ? G_CALLBACK(base_reset) : G_CALLBACK(base_off), mod ? "↺" : "✕",
-            mod ? "Back to the original" : "Turn off", b);
+    /* atajos del sistema: se pueden cambiar, no quitar */
+    key_row(n, base_current(b), G_CALLBACK(base_edit), mod ? G_CALLBACK(base_reset) : NULL, "↺", "Back to the original", b);
   }
   gtk_widget_show_all(keys_box);
 }

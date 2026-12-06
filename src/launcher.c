@@ -567,6 +567,7 @@ void launcher_close(void) {
   char *up = path_join(G.rt, "labwc-bar-up");
   unlink(up);
   free(up);
+  malloc_trim(0); /* lo que se abrio y se cerro vuelve al sistema */
 }
 
 static void open_mode(int mode) {
@@ -607,6 +608,8 @@ static void open_mode(int mode) {
 void shell_command(const char *what) {
   if (!strcmp(what, "layout")) { bar_layout_changed(); return; }
   if (!strcmp(what, "volume")) { bar_refresh_volume(); return; } /* lo avisa "osd" tras las teclas */
+  if (!strncmp(what, "task ", 5)) { bar_key(what); return; }
+  if (!strncmp(what, "pane ", 5)) { snip_close(); launcher_close(); menu_close(); bar_key(what); return; }
   int mode = !strcmp(what, "menu") || !strcmp(what, "start") ? L_APPS : !strcmp(what, "power") ? L_POWER
              : !strcmp(what, "shutdown") ? L_SHUTDOWN : !strcmp(what, "clip") ? L_CLIP : 0;
   bool was = L.open, same = L.open && L.mode == mode;
@@ -622,6 +625,7 @@ void shell_command(const char *what) {
   snip_close();
   pane_close();
   launcher_close();
+  menu_close();
   if (!mode) return; /* "close" u orden desconocida */
   if (!strcmp(what, "menu") && any) return; /* la tecla Win solo cierra si habia algo abierto */
   if (same) return;  /* repetir el mismo boton cierra */

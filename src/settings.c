@@ -953,7 +953,22 @@ static const char *CSS =
     ".dim{color:#8b909a;font-size:12px}"
     "switch{background:#4a4f5b;border:none;border-radius:12px}switch:checked{background:@accent}switch slider{background:#fff;border:none;border-radius:10px;min-width:18px;min-height:18px;margin:2px}"
     "scale highlight{background:@accent}"
-    "button.suggested-action{background:@accent;color:#fff}";
+    "button.suggested-action{background:@accent;color:#fff}"
+    "check:checked,radio:checked{background:@accent;border-color:@accent;color:#fff}"
+    "progressbar progress,levelbar block.filled{background:@accent}"
+    "entry:focus,combobox:focus button,button:focus{border-color:@accent}"
+    "treeview:selected,row:selected,iconview:selected,.view:selected,selection{background:@accent;color:#fff}";
+
+/* colores de acento tambien para las ventanas de GTK (selector de archivos, colores, lista de compartir pantalla) */
+static void theme_load(void) {
+  char *accent = sget("appearance", "accent", "#0078d4");
+  char *css = g_strdup_printf("@define-color accent %s;@define-color theme_selected_bg_color %s;@define-color accent_bg_color %s;"
+                              "@define-color selected_bg_color %s;%s", accent, accent, accent, accent, CSS);
+  GtkCssProvider *pv = gtk_css_provider_new();
+  gtk_css_provider_load_from_data(pv, css, -1, NULL);
+  gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(pv), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  g_free(css); g_free(accent);
+}
 
 int main(int argc, char **argv) {
   if (argc > 2 && !strcmp(argv[1], "keys")) return keys_apply(argv[2]); /* lo llama apply, sin ventana */
@@ -962,12 +977,22 @@ int main(int argc, char **argv) {
   gtk_init(&argc, &argv);
   if (argc > 1 && !strcmp(argv[1], "share")) { /* lo llama el portal de captura de pantalla */
     g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
+    kf = g_key_file_new();
+    char *ini = g_build_filename(g_get_user_config_dir(), "labwc", "settings.ini", NULL);
+    g_key_file_load_from_file(kf, ini, G_KEY_FILE_NONE, NULL);
+    g_free(ini);
+    theme_load();
     share_dialog();
     return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "wallpaper")) { /* solo el selector de fondo (menu del escritorio) */
     g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
     cfg = g_build_filename(g_get_user_config_dir(), "labwc", NULL);
+    kf = g_key_file_new();
+    char *ini = g_build_filename(cfg, "settings.ini", NULL);
+    g_key_file_load_from_file(kf, ini, G_KEY_FILE_NONE, NULL);
+    g_free(ini);
+    theme_load();
     wallpaper_dialog();
     return 0;
   }
@@ -978,11 +1003,7 @@ int main(int argc, char **argv) {
   g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
 
   char *accent = sget("appearance", "accent", "#0078d4");
-  char *css = g_strdup_printf("@define-color accent %s;%s", accent, CSS);
-  GtkCssProvider *pv = gtk_css_provider_new();
-  gtk_css_provider_load_from_data(pv, css, -1, NULL);
-  gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(pv), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-  g_free(css);
+  theme_load();
 
   GtkWidget *win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title(GTK_WINDOW(win), "Settings");

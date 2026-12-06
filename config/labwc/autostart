@@ -1,5 +1,5 @@
 # cerrar el llavero que dejan abierto sesiones anteriores al salir (fuga de pam_kwallet)
-for p in $(pgrep -f '^/usr/bin/ksecretd --pam-login'); do
+[ -n "$XDG_SESSION_ID" ] && for p in $(pgrep -f '^/usr/bin/ksecretd --pam-login'); do
   grep -q "session-${XDG_SESSION_ID}.scope" "/proc/$p/cgroup" 2>/dev/null || kill "$p"
 done
 # barra, ventanas, bandeja, avisos, fondo, automontaje, bloqueo por inactividad y portapapeles:

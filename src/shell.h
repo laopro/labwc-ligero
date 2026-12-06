@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 #include <pixman.h>
 #include <fcft/fcft.h>
@@ -100,6 +101,9 @@ struct Surf {
   void (*on_configure)(Surf *); /* superficies que se dibujan por su cuenta (fondo) */
   void (*on_resize)(Surf *);    /* aviso al saber el tamano; se sigue pintando con paint */
   int cursor;                   /* forma del puntero (0 = normal) */
+  uint32_t *tiles;              /* huella de cada cuadro de 64 px del ultimo dibujo: solo se manda lo que cambio */
+  int ntx, nty;
+  bool force;                   /* el compositor pidio un dibujo (configure): mandarlo entero */
 };
 
 struct Output {
@@ -124,6 +128,7 @@ struct G {
   struct wp_viewporter *vp;
   struct zwlr_foreign_toplevel_manager_v1 *ftm;
   struct wl_seat *seat;
+  struct wl_data_device_manager *ddm;
   struct wl_pointer *pointer;
   struct wp_cursor_shape_manager_v1 *cursor;
   struct wp_cursor_shape_device_v1 *cursor_dev;
@@ -203,6 +208,11 @@ typedef void (*MenuFn)(int id, void *data);
 void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *));
 void menu_close(void);
 void bar_set_layer(void);
+void bar_dnd_motion(Surf *bar, int x, int y); /* arrastre de archivos sobre la barra */
+void bar_dnd_end(void);
+void bar_key(const char *what);
+bool menu_is_open(void);
+void menu_key(uint32_t sym); /* flechas, Enter y Esc en los menus emergentes */ /* "task N" / "pane ..." */
 
 /* pane.c: paneles dentro de la barra (sin GTK) */
 enum { PANE_BAT = 1, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF };

@@ -1,6 +1,7 @@
 #!/bin/sh
-# uso: panel menu|start|power|shutdown|clip|snip|close
+# uso: panel menu|start|power|shutdown|clip|snip|close|pane net|bt|vol|bat|notif|task N
 # Los menus los dibuja labwc-shell (en C, sin abrir programas): aqui solo se le manda la orden.
 fifo="${XDG_RUNTIME_DIR:-/tmp}/labwc-shell.fifo"
 [ -p "$fifo" ] && pgrep -x labwc-shell >/dev/null || exit 0
-printf '%s\n' "${1:-close}" > "$fifo"
+[ $# = 0 ] && set -- close
+printf '%s\n' "$*" > "$fifo"

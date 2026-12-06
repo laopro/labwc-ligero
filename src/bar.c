@@ -1,3 +1,4 @@
+#include <xkbcommon/xkbcommon-keysyms.h>
 /* Barra: Inicio, ventanas abiertas, bandeja, red, sonido, idioma, bateria, reloj y botones */
 #include "shell.h"
 #include <dirent.h>
@@ -27,17 +28,36 @@ typedef struct Win {
   char *title, *app_id, *icon;
   bool max, min, active, full;
   int hidden; /* mostrar escritorio: 1 estaba visible, 2 ademas activa */
+  bool ontop;  /* puesta "siempre encima" desde la barra (labwc no lo informa) */
 } Win;
 static struct wl_list wins;
 /* arrastrar un boton para reordenar; el clic izquierdo actua al soltar */
 static struct { Win *w; int x0; bool moved; } drag;
 static int nwins;
+/* Tras activar una ventana arrastrando un archivo, el teclado no cambia hasta soltarlo (wlroots lo bloquea durante
+ * el arrastre): se vuelve a pedir el foco cada poco hasta que ocurra algo mas (otra ventana activa, se cierra...). */
+static struct { Win *w; sd_event_source *t; int left; bool seen; } rf;
+static struct { Win *w; sd_event_source *t; } spring;
+static Win *spring_last; /* la ultima que se abrio: volver a otra (incluida la de origen) si funciona */
+static uint64_t spring_last_ms;
+static void spring_stop(void);
+static void rf_stop(void) {
+  if (rf.t) { sd_event_source_disable_unref(rf.t); rf.t = NULL; }
+  rf.w = NULL;
+}
+static void rf_state(Win *w) {
+  if (!rf.w) return;
+  if (w == rf.w) { if (w->active) rf.seen = true; else if (rf.seen) rf_stop(); }
+  else if (w->active) rf_stop();
+}
 
 /* ---------- menu emergente ---------- */
+static bool pickable(int i);
+static void menu_run(int i);
 static struct {
   Surf surf;
   MItem *items;
-  int n, hover;
+  int n, hover, pressed;
   MenuFn fn;
   void *data;
   void (*free_data)(void *);
@@ -81,7 +101,10 @@ void menu_close(void) {
   if (M.free_data) M.free_data(M.data);
   M.items = NULL; M.n = 0; M.data = NULL; M.free_data = NULL;
   set_layer();
+  kb_release();
+  malloc_trim(0); /* lo que se abrio y se cerro vuelve al sistema */
 }
+bool menu_is_open(void) { return M.open; }
 static int item_y(int i) {
   int y = 4;
   for (int k = 0; k < i; k++) y += M.items[k].sep ? SEP_H : ITEM_H;
@@ -113,19 +136,38 @@ static void menu_motion(Surf *f, int x, int y) {
   if (h != M.hover) { M.hover = h; surf_dirty(f); }
 }
 static void menu_leave(Surf *f) { M.hover = -1; surf_dirty(f); }
-static void menu_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
+static void menu_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) { M.pressed = menu_at(y); }
+/* como en Windows: la opcion se elige al soltar el boton sobre ella */
+static void menu_release(Surf *f, int x, int y, uint32_t button) {
   int i = menu_at(y);
-  if (i < 0 || !M.items[i].enabled || M.items[i].sep || M.items[i].header) return;
+  if (i < 0 || i != M.pressed || (button != 0x110 && button != 0x111)) return;
+  if (pickable(i)) menu_run(i);
+}
+static void menu_done(Surf *f) { menu_close(); }
+static bool pickable(int i) { return i >= 0 && i < M.n && M.items[i].enabled && !M.items[i].sep && !M.items[i].header; }
+static void menu_run(int i) {
   int id = M.items[i].id;
   MenuFn fn = M.fn;
   void *data = M.data;
   void (*fd)(void *) = M.free_data;
-  M.free_data = NULL; /* el dato vive hasta despues de la accion */
+  M.free_data = NULL;
   menu_close();
   fn(id, data);
   if (fd) fd(data);
 }
-static void menu_done(Surf *f) { menu_close(); }
+void menu_key(uint32_t sym) {
+  if (!M.open) return;
+  if (sym == XKB_KEY_Escape) { menu_close(); return; }
+  if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_space) && pickable(M.hover)) { menu_run(M.hover); return; }
+  int d = sym == XKB_KEY_Down || sym == XKB_KEY_Tab ? 1 : sym == XKB_KEY_Up || sym == XKB_KEY_ISO_Left_Tab ? -1 : 0;
+  if (!d) return;
+  int i = M.hover;
+  for (int k = 0; k < M.n; k++) {
+    i = i < 0 ? (d > 0 ? 0 : M.n - 1) : (i + d + M.n) % M.n;
+    if (pickable(i)) break;
+  }
+  if (pickable(i) && i != M.hover) { M.hover = i; surf_dirty(&M.surf); }
+}
 
 void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *)) {
   menu_close();
@@ -143,15 +185,17 @@ void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *
     h += items[i].sep ? SEP_H : ITEM_H;
   }
   w = MIN(w, 480);
-  M.items = items; M.n = n; M.fn = fn; M.data = data; M.free_data = free_data; M.hover = -1; M.open = true;
+  M.items = items; M.n = n; M.fn = fn; M.data = data; M.free_data = free_data; M.hover = -1; M.pressed = -1; M.open = true;
   surf_init(&M.surf);
   M.surf.paint = menu_paint;
   M.surf.motion = menu_motion;
   M.surf.leave = menu_leave;
   M.surf.press = menu_press;
+  M.surf.release = menu_release;
   M.surf.closed = menu_done;
   set_layer();
   surf_popup(&M.surf, bar, ax, 0, aw, BAR_H, w, h, !S.bar_top);
+  kb_acquire(); /* Esc y flechas */
 }
 
 /* ---------- acciones sobre ventanas ---------- */
@@ -171,7 +215,24 @@ static void launch_desktop(const char *app_id) {
   spawn_sh(exec);
   free(exec);
 }
-enum { A_NEW = 1, A_RESTORE, A_MIN, A_MAX, A_FULL, A_CLOSE };
+enum { A_NEW = 1, A_RESTORE, A_MIN, A_MAX, A_FULL, A_TOP, A_CLOSE };
+/* labwc solo cambia "siempre encima" en la ventana activa y con su atajo (Win+Ctrl+T): activarla y pulsarlo */
+static Win *top_pending;
+static int top_tries;
+static int top_fire(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  Win *w, *hit = NULL;
+  wl_list_for_each(w, &wins, link) if (w == top_pending) hit = w;
+  if (!hit) { top_pending = NULL; return 0; }
+  if (!hit->active) { /* esperar a que labwc la active (hasta ~1.5 s) */
+    if (++top_tries < 15) timer_after(100, top_fire, NULL); else top_pending = NULL;
+    return 0;
+  }
+  const char *v[] = {"wtype", "-M", "logo", "-M", "ctrl", "-k", "t", "-m", "ctrl", "-m", "logo", NULL};
+  if (spawn(v, -1) > 0) hit->ontop = !hit->ontop;
+  top_pending = NULL;
+  return 0;
+}
 static void task_action(int id, void *data) {
   Win *w = data, *x;
   bool alive = false;
@@ -191,25 +252,103 @@ static void task_action(int id, void *data) {
     if (w->full) zwlr_foreign_toplevel_handle_v1_unset_fullscreen(w->h);
     else zwlr_foreign_toplevel_handle_v1_set_fullscreen(w->h, NULL);
     break;
+  case A_TOP:
+    activate(w);
+    if (!top_pending) { top_tries = 0; timer_after(150, top_fire, NULL); }
+    top_pending = w;
+    break;
   case A_CLOSE: zwlr_foreign_toplevel_handle_v1_close(w->h); break;
   }
 }
 static void task_menu(Surf *bar, Win *w, int x, int width) {
-  MItem *it = calloc(9, sizeof *it);
+  MItem *it = calloc(12, sizeof *it);
   int n = 0;
+  char *name = desktop_lookup(w->app_id, "Name");
+  it[n++] = (MItem){strdup(name ? name : w->title && *w->title ? w->title : "Window"), 0, false, false, false, false, true};
+  free(name);
   char *path = desktop_lookup(w->app_id, "path");
-  if (path) {
-    it[n++] = (MItem){strdup("New window"), A_NEW, true};
-    it[n++] = (MItem){strdup(""), 0, false, true};
-    free(path);
-  }
-  it[n++] = (MItem){strdup("Restore"), A_RESTORE, w->min || w->max || w->full};
-  it[n++] = (MItem){strdup("Minimize"), A_MIN, !w->min};
-  it[n++] = (MItem){strdup("Maximize"), A_MAX, !w->max || w->min};
-  it[n++] = (MItem){strdup(w->full ? "Exit full screen" : "Full screen"), A_FULL, true};
+  if (path) { it[n++] = (MItem){strdup("New window"), A_NEW, true}; free(path); }
   it[n++] = (MItem){strdup(""), 0, false, true};
-  it[n++] = (MItem){strdup("Close"), A_CLOSE, true};
+  /* solo lo que tiene sentido para el estado actual, sin opciones apagadas */
+  if (w->min || w->max) it[n++] = (MItem){strdup("Restore"), A_RESTORE, true};
+  if (!w->min) it[n++] = (MItem){strdup("Minimize"), A_MIN, true};
+  if (!w->max || w->min) it[n++] = (MItem){strdup("Maximize"), A_MAX, true};
+  it[n++] = (MItem){strdup(w->full ? "Exit full screen" : "Full screen"), A_FULL, true};
+  it[n++] = (MItem){strdup("Always on top"), A_TOP, true, false, true, w->ontop};
+  it[n++] = (MItem){strdup(""), 0, false, true};
+  it[n++] = (MItem){strdup("Close window"), A_CLOSE, true};
   menu_show(bar, x, width, it, n, task_action, w, NULL);
+}
+static void show_desktop(void);
+/* Settings: si ya esta abierto se trae al frente; si no, se abre en la pagina pedida */
+static void open_settings(const char *page) {
+  Win *w;
+  wl_list_for_each(w, &wins, link) if (w->app_id && !strcmp(w->app_id, "labwc-settings")) { activate(w); return; }
+  char *bin = path_join(G.cfg, "bin/labwc-settings");
+  const char *v[] = {bin, page, NULL};
+  spawn(v, -1);
+  free(bin);
+}
+static void run_in_term(const char *cmd) { const char *v[] = {"foot", "-e", "sh", "-c", cmd, NULL}; spawn(v, -1); }
+enum { X_SETTINGS = 1, X_SYSTEM, X_POWER, X_DISPLAY, X_NET, X_TERM, X_ADMIN, X_TASKS, X_FILES, X_SEARCH, X_LOCK, X_SLEEP, X_HIB,
+       X_LOGOUT, X_REBOOT, X_OFF, X_DESK, X_TASKBAR };
+static void x_action(int id, void *u) {
+  switch (id) {
+  case X_SETTINGS: open_settings(NULL); break;
+  case X_SYSTEM: open_settings("About"); break;
+  case X_POWER: open_settings("Power"); break;
+  case X_DISPLAY: open_settings("Display"); break;
+  case X_TASKBAR: open_settings("Taskbar"); break;
+  case X_NET: bar_key("pane net"); break;
+  case X_TERM: { const char *v[] = {"foot", NULL}; spawn(v, -1); break; }
+  case X_ADMIN: run_in_term("sudo -i || { echo; echo 'Enter para cerrar'; read x; }"); break;
+  case X_TASKS: run_in_term("command -v btop >/dev/null && exec btop || exec top"); break;
+  case X_FILES: { char *p = path_join(G.cfg, "files"); const char *v[] = {p, NULL}; spawn(v, -1); free(p); break; }
+  case X_SEARCH: panel("start"); break;
+  case X_LOCK: { char *p = path_join(G.cfg, "lock"); const char *v[] = {p, NULL}; spawn(v, -1); free(p); break; }
+  case X_SLEEP: power_do("suspend"); break;
+  case X_HIB: power_do("hibernate"); break;
+  case X_LOGOUT: { const char *v[] = {"labwc", "--exit", NULL}; spawn(v, -1); break; }
+  case X_REBOOT: { const char *v[] = {"systemctl", "reboot", NULL}; spawn(v, -1); break; }
+  case X_OFF: { const char *v[] = {"systemctl", "poweroff", NULL}; spawn(v, -1); break; }
+  case X_DESK: show_desktop(); break;
+  }
+}
+#define MI(l, id) (MItem){strdup(l), id, true}
+#define MSEP (MItem){strdup(""), 0, false, true}
+static void start_menu(Surf *bar, int x, int w) { /* como Win+X en Windows, con lo que hay aqui */
+  MItem *it = calloc(32, sizeof *it);
+  int n = 0;
+  it[n++] = MI("Settings", X_SETTINGS);
+  it[n++] = MI("System", X_SYSTEM);
+  it[n++] = MI("Power options", X_POWER);
+  it[n++] = MI("Display", X_DISPLAY);
+  it[n++] = MI("Network connections", X_NET);
+  it[n++] = MSEP;
+  it[n++] = MI("Terminal", X_TERM);
+  it[n++] = MI("Terminal (admin)", X_ADMIN);
+  it[n++] = MI("Task Manager", X_TASKS);
+  it[n++] = MI("File Explorer", X_FILES);
+  it[n++] = MI("Search", X_SEARCH);
+  it[n++] = MSEP;
+  it[n++] = (MItem){strdup("Shut down or sign out"), 0, false, false, false, false, true};
+  it[n++] = (MItem){strdup("Lock"), X_LOCK, true, .indent = 1};
+  it[n++] = (MItem){strdup("Sleep"), X_SLEEP, true, .indent = 1};
+  if (can_hibernate()) it[n++] = (MItem){strdup("Hibernate"), X_HIB, true, .indent = 1};
+  it[n++] = (MItem){strdup("Sign out"), X_LOGOUT, true, .indent = 1};
+  it[n++] = (MItem){strdup("Restart"), X_REBOOT, true, .indent = 1};
+  it[n++] = (MItem){strdup("Shut down"), X_OFF, true, .indent = 1};
+  it[n++] = MSEP;
+  it[n++] = MI("Desktop", X_DESK);
+  menu_show(bar, x, w, it, n, x_action, NULL, NULL);
+}
+static void empty_menu(Surf *bar, int x) { /* clic derecho en una parte vacia de la barra */
+  MItem *it = calloc(4, sizeof *it);
+  int n = 0;
+  it[n++] = MI("Task Manager", X_TASKS);
+  it[n++] = MSEP;
+  it[n++] = MI("Taskbar settings", X_TASKBAR);
+  menu_show(bar, x, 1, it, n, x_action, NULL, NULL);
 }
 static void show_desktop(void) {
   panel("close");
@@ -267,12 +406,17 @@ static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct w
       free(p);
     }
   }
+  rf_state(w);
 }
 static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) { bar_dirty_all(); }
 static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
   Win *w = d;
   if (M.open && M.data == w) menu_close();
   if (drag.w == w) drag.w = NULL;
+  if (rf.w == w) rf_stop();
+  if (top_pending == w) top_pending = NULL;
+  if (spring.w == w) spring_stop();
+  if (spring_last == w) spring_last = NULL;
   wl_list_remove(&w->link);
   nwins--;
   zwlr_foreign_toplevel_handle_v1_destroy(w->h);
@@ -499,7 +643,10 @@ void bar_tick(void) {
   if (strcmp(s, clock_s)) { snprintf(clock_s, sizeof clock_s, "%s", s); bar_dirty_all(); }
   refresh_layout();
   static time_t last;
-  if (t - last >= 60 || t < last) { last = t - t % 60; bar_refresh_battery(); bar_refresh_net(); bar_refresh_volume(); }
+  static time_t last_vol;
+  if (t - last >= 60 || t < last) { last = t - t % 60; bar_refresh_battery(); bar_refresh_net(); }
+  /* el volumen se lee al momento con las teclas y el panel; esto solo atrapa cambios hechos desde fuera */
+  if (t - last_vol >= 300 || t < last_vol) { last_vol = t; bar_refresh_volume(); }
 }
 
 /* cambios de red (rtnetlink) y de bateria/cargador (uevent): se actualiza al momento */
@@ -637,6 +784,58 @@ static Hit *hit_at(BarData *b, int x) {
   return NULL;
 }
 static Win *win_at(int idx);
+
+/* Arrastrar un archivo sobre el boton de una ventana la abre (como en Windows) para poder soltarlo ahi. */
+static uint64_t now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000ull + ts.tv_nsec / 1000000;
+}
+static void spring_stop(void) {
+  if (spring.t) { sd_event_source_disable_unref(spring.t); spring.t = NULL; }
+  spring.w = NULL;
+}
+static int rf_fire(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  rf.t = NULL;
+  Win *w;
+  bool ok = false;
+  wl_list_for_each(w, &wins, link) if (w == rf.w) ok = true;
+  if (!ok || --rf.left <= 0) { rf.w = NULL; return 0; }
+  activate(rf.w);
+  rf.t = timer_after(350, rf_fire, NULL);
+  return 0;
+}
+static int spring_fire(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  spring.t = NULL;
+  Win *w;
+  wl_list_for_each(w, &wins, link) if (w == spring.w) {
+    activate(w);
+    spring_last = w; spring_last_ms = now_ms();
+    rf_stop();
+    rf.w = w; rf.left = 60; rf.seen = false;
+    rf.t = timer_after(350, rf_fire, NULL);
+    break;
+  }
+  spring.w = NULL;
+  return 0;
+}
+void bar_dnd_motion(Surf *f, int x, int y) {
+  Output *o;
+  bool is_bar = false;
+  wl_list_for_each(o, &G.outputs, link) if (&o->bar == f) is_bar = true;
+  if (!is_bar) { spring_stop(); return; }
+  BarData *b = f->data;
+  Hit *h = b ? hit_at(b, x) : NULL;
+  Win *w = h && h->kind == K_TASK ? win_at(h->idx) : NULL;
+  if (spring_last && now_ms() - spring_last_ms > 8000) spring_last = NULL; /* otro arrastre */
+  if (w == spring.w) return;
+  spring_stop();
+  if (w && w != spring_last) { spring.w = w; spring.t = timer_after(450, spring_fire, NULL); }
+}
+void bar_dnd_end(void) { spring_stop(); }
+
 static void bar_motion(Surf *f, int x, int y) {
   BarData *b = f->data;
   if (drag.w) {
@@ -675,10 +874,10 @@ static Win *win_at(int idx) {
 static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
   BarData *b = f->data;
   Hit *h = hit_at(b, x);
-  if (!h) return;
+  if (!h) { if (button == BTN_RIGHT) empty_menu(f, x); return; }
   bool left = button == BTN_LEFT;
   switch (h->kind) {
-  case K_START: if (left) panel("menu"); break;
+  case K_START: if (left) panel("menu"); else if (button == BTN_RIGHT) start_menu(f, h->x, h->w); break;
   case K_TASK: {
     Win *w = win_at(h->idx);
     if (!w) break;
@@ -744,4 +943,27 @@ void bar_destroy(Output *o) {
   surf_destroy(&o->bar);
   free(o->bar.data);
   o->bar.data = NULL;
+}
+
+/* atajos de Windows por el fifo: "task N" (Win+1..9) y "pane net|bt|vol|bat|notif" (Win+A, Win+N...) */
+void bar_key(const char *what) {
+  Output *o, *out = NULL;
+  wl_list_for_each(o, &G.outputs, link) if (o->bar.ls) { out = o; break; }
+  if (!out) return;
+  if (!strncmp(what, "task ", 5)) {
+    Win *w = win_at(atoi(what + 5) - 1);
+    if (!w) return;
+    if (w->active && !w->min) zwlr_foreign_toplevel_handle_v1_set_minimized(w->h);
+    else activate(w);
+    return;
+  }
+  static const char *names[] = {"bat", "net", "bt", "vol", "notif"};
+  static const int kinds[] = {K_BAT, K_NET, K_BT, K_VOL, K_NOTIF}, panes[] = {PANE_BAT, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF};
+  BarData *b = out->bar.data;
+  for (int i = 0; i < 5; i++) {
+    if (strcmp(what + 5, names[i])) continue;
+    int x = out->bar.w - 40, w = 40; /* si el boton esta oculto, se abre a la derecha */
+    for (int k = 0; b && k < b->n; k++) if (b->hit[k].kind == kinds[i]) { x = b->hit[k].x; w = b->hit[k].w; }
+    pane_toggle(panes[i], &out->bar, x, w);
+  }
 }

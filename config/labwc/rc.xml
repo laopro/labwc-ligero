@@ -40,6 +40,29 @@
     <keybind key="W-Down"><action name="If"><query maximized="both"/><then><action name="UnMaximize"/></then><else><action name="If"><query tiled="up-left"/><then><action name="SnapToEdge" direction="left"/></then><else><action name="If"><query tiled="up-right"/><then><action name="SnapToEdge" direction="right"/></then><else><action name="If"><query tiled="left"/><then><action name="SnapToEdge" direction="down-left"/></then><else><action name="If"><query tiled="right"/><then><action name="SnapToEdge" direction="down-right"/></then><else><action name="Iconify"/></else></action></else></action></else></action></else></action></else></action></keybind>
     <keybind key="W-S-Left"><action name="MoveToOutput" direction="left" wrap="yes"/></keybind>
     <keybind key="W-S-Right"><action name="MoveToOutput" direction="right" wrap="yes"/></keybind>
+    <keybind key="W-C-t"><action name="ToggleAlwaysOnTop"/></keybind>
+    <!-- atajos de Windows -->
+    <keybind key="W-p"><action name="ForEach"><query identifier="labwc-settings"/><then><action name="Focus"/><action name="Raise"/></then><none><action name="Execute" command="@CFG@/bin/labwc-settings Display"/></none></action></keybind>
+    <keybind key="W-i"><action name="ForEach"><query identifier="labwc-settings"/><then><action name="Focus"/><action name="Raise"/></then><none><action name="Execute" command="@CFG@/bin/labwc-settings"/></none></action></keybind>
+    <keybind key="W-Pause"><action name="ForEach"><query identifier="labwc-settings"/><then><action name="Focus"/><action name="Raise"/></then><none><action name="Execute" command="@CFG@/bin/labwc-settings About"/></none></action></keybind>
+    <keybind key="W-a"><action name="Execute" command="@CFG@/panel pane net"/></keybind>
+    <keybind key="W-k"><action name="Execute" command="@CFG@/panel pane bt"/></keybind>
+    <keybind key="W-n"><action name="Execute" command="@CFG@/panel pane notif"/></keybind>
+    <keybind key="W-x"><action name="Execute" command="@CFG@/panel power"/></keybind>
+    <keybind key="W-s"><action name="Execute" command="@CFG@/panel start"/></keybind>
+    <keybind key="W-r"><action name="Execute" command="@CFG@/panel start"/></keybind>
+    <keybind key="W-m"><action name="ToggleShowDesktop"/></keybind>
+    <keybind key="W-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="W-Print"><action name="Execute" command="@CFG@/shot.sh full"/></keybind>
+    <keybind key="W-1"><action name="Execute" command="@CFG@/panel task 1"/></keybind>
+    <keybind key="W-2"><action name="Execute" command="@CFG@/panel task 2"/></keybind>
+    <keybind key="W-3"><action name="Execute" command="@CFG@/panel task 3"/></keybind>
+    <keybind key="W-4"><action name="Execute" command="@CFG@/panel task 4"/></keybind>
+    <keybind key="W-5"><action name="Execute" command="@CFG@/panel task 5"/></keybind>
+    <keybind key="W-6"><action name="Execute" command="@CFG@/panel task 6"/></keybind>
+    <keybind key="W-7"><action name="Execute" command="@CFG@/panel task 7"/></keybind>
+    <keybind key="W-8"><action name="Execute" command="@CFG@/panel task 8"/></keybind>
+    <keybind key="W-9"><action name="Execute" command="@CFG@/panel task 9"/></keybind>
     <keybind key="C-S-Up"><action name="Execute" command="@CFG@/osd vol up"/></keybind>
     <keybind key="C-S-Down"><action name="Execute" command="@CFG@/osd vol down"/></keybind>
     <keybind key="C-S-space"><action name="Execute" command="playerctl play-pause"/></keybind>

@@ -49,6 +49,7 @@ void snip_close(void) {
   P.open = P.grabbing = P.drag = false;
   P.at = NULL;
   if (was) kb_release();
+  malloc_trim(0); /* lo que se abrio y se cerro vuelve al sistema */
 }
 
 /* ---------- PNG minimo (zlib) ---------- */
