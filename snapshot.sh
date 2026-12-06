@@ -11,7 +11,7 @@ for f in xdg-desktop-portal/labwc-portals.conf xdg-desktop-portal-wlr/config lab
          systemd/user/plasma-xdg-desktop-portal-kde.service.d/no-labwc.conf; do
   [ -e "$CFG/$f" ] && tpl "$CFG/$f" "config/$f"
 done
-tpl "$HOME/.themes/Win/openbox-3/themerc" themes/Win/openbox-3/themerc
+for f in themerc close.xbm iconify.xbm max.xbm max_toggled.xbm close_hover-active.svg close_hover-inactive.svg; do tpl "$HOME/.themes/Win/openbox-3/$f" "themes/Win/openbox-3/$f"; done
 for a in labwc-energia labwc-settings; do
   f="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$a.desktop"; [ -f "$f" ] && tpl "$f" "applications/$a.desktop"
 done

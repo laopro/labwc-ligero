@@ -795,10 +795,16 @@ static void bar_paint(Surf *f, Ctx *c) {
     r = x - 4;
   }
   /* izquierda: Inicio y ventanas */
-  int sw = text_width(c, F_NORMAL, "Start") + 32;
+  /* boton de Inicio: icono y/o texto a gusto (Settings > Taskbar); sin nada, "Start" */
+  int is = CLAMP(BAR_H - 12, 16, 32);
+  pixman_image_t *si = icon_get(S.start_icon, is * c->s, NULL);
+  const char *stx = *S.start_text || !si ? (*S.start_text ? S.start_text : "Start") : NULL;
+  int tw = stx ? text_width(c, F_NORMAL, stx) : 0;
+  int sw = 32 + (si ? is : 0) + (si && stx ? 8 : 0) + tw;
   /* Windows 10: el boton de Inicio no tiene fondo; gris al pasar o con el menu abierto */
   if (hot(b, K_START, 0) || launcher_open()) fill(c, 0, 0, sw, BAR_H, launcher_open() ? C_ACTIVE : C_HOVER);
-  text_draw(c, F_NORMAL, 16, 0, BAR_H, 0, C_WHITE, "Start");
+  if (si) icon_draw(c, si, 16, (BAR_H - is) / 2, is);
+  if (stx) text_draw(c, F_NORMAL, 16 + (si ? is + 8 : 0), 0, BAR_H, 0, C_WHITE, stx);
   hit_add(b, 0, sw, K_START, 0);
   int x = sw + 2, avail = r - x;
   if (nwins) {

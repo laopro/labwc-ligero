@@ -62,6 +62,7 @@ struct Settings {
   int menu_rows, menu_width;
   bool menu_frequent;
   char icon_theme[64];
+  char start_text[64], start_icon[256]; /* boton de Inicio */
 };
 extern struct Settings S;
 void settings_load(void);

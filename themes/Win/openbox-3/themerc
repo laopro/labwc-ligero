@@ -6,6 +6,8 @@ window.handle.width: 0
 window.client.padding.width: 0
 window.label.text.justify: left
 window.button.width: 46
+window.button.height: 18
+window.titlebar.padding.height: 4
 window.button.spacing: 0
 menu.overlap: 0
 menu.border.width: 1
@@ -34,7 +36,7 @@ window.active.label.text.color: #ffffff
 window.inactive.label.text.color: #8a8a8a
 window.active.button.unpressed.bg: parentrelative
 window.active.button.unpressed.image.color: #ffffff
-window.button.hover.bg.color: #3a3a3a
+window.button.hover.bg.color: #ffffff1a
 window.active.button.hover.bg: flat solid
 window.active.button.hover.bg.color: #3a3a3a
 window.active.button.hover.image.color: #ffffff

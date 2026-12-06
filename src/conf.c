@@ -5,7 +5,7 @@ struct Settings S;
 
 static char *ini;
 static const char *get(const char *section, const char *key) {
-  static char val[128];
+  static char val[256];
   const char *p = ini;
   bool in = false;
   size_t sl = strlen(section), kl = strlen(key);
@@ -66,6 +66,10 @@ void settings_load(void) {
   S.show_layout = flag("bar", "show_layout", true);
   S.show_power = flag("bar", "show_power", true);
   S.show_desk = flag("bar", "show_desktop_button", true);
+  const char *st = get("bar", "start_text"); /* vacio = sin texto; sin la clave = "Start" */
+  snprintf(S.start_text, sizeof S.start_text, "%s", st ? st : "Start");
+  st = get("bar", "start_icon");
+  snprintf(S.start_icon, sizeof S.start_icon, "%s", st ? st : "");
   S.lock_min = num("power", "lock_minutes", 10, 0, 600);
   S.dim_idle = flag("power", "dim_before_lock", true);
   S.suspend_min = num("power", "suspend_minutes", 30, 0, 600);

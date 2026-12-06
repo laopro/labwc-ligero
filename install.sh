@@ -171,7 +171,7 @@ if [ -e "$CFG/labwc/environment" ]; then
     case $l in *=*) k=${l%%=*}; grep -q "^$k=" "$CFG/labwc/environment" || echo "$l" >> "$CFG/labwc/environment" ;; esac
   done < config/labwc/environment
 else put config/labwc/environment "$CFG/labwc/environment"; fi
-put themes/Win/openbox-3/themerc "$HOME/.themes/Win/openbox-3/themerc"
+for f in themes/Win/openbox-3/*; do put "$f" "$HOME/.themes/Win/openbox-3/${f##*/}"; done
 for f in applications/*.desktop; do put "$f" "$DATA/applications/${f##*/}"; done
 [ -d extras/icons ] && { mkdir -p "$HOME/.icons"; cp -rn extras/icons/. "$HOME/.icons/"; }
 # comando para actualizar: labwc-ligero update
