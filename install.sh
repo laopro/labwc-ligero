@@ -18,6 +18,11 @@ ask()  { [ $YES = 1 ] && return 0; printf '%s [S/n] ' "$1" >&3; read -r r </dev/
 [ "$(id -u)" = 0 ] && die "Ejecutalo con tu usuario normal, no como root (te pedira la contrasena)."
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+# lo primero: el comando de actualizar nuevo. Si algo se corta despues (contrasena mal, sin internet, Ctrl+C),
+# el siguiente "labwc-ligero update" ya sabe repetir la instalacion.
+mkdir -p "$HOME/.local/bin" "$DATA/labwc-ligero"
+cp bin/labwc-ligero "$HOME/.local/bin/labwc-ligero.new" && chmod 755 "$HOME/.local/bin/labwc-ligero.new" && mv -f "$HOME/.local/bin/labwc-ligero.new" "$HOME/.local/bin/labwc-ligero"
+rm -f "$DATA/labwc-ligero/installed"   # se vuelve a escribir solo si todo termina bien
 if command -v sudo >/dev/null; then SUDO=sudo; elif command -v doas >/dev/null; then SUDO=doas; else SUDO=; fi
 # pedir la contrasena antes de tocar nada: 3 intentos; si falla, no se instala a medias
 auth() {
