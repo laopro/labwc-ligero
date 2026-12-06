@@ -51,6 +51,7 @@ struct Settings {
   int bar_h, font_px;
   bool bar_top, clock24, show_date, show_bt, show_layout, show_power, show_desk;
   int lock_min, suspend_min;
+  bool dim_idle; /* oscurecer la pantalla 30 s antes de bloquear/suspender */
   int bat_low, bat_crit, hib_after; /* % y minutos; 0 = no */
   char bat_action[16];             /* suspend, hibernate, poweroff, none */
   int notif_timeout; /* segundos */
@@ -239,6 +240,7 @@ int notify_history(NoteView *out, int max);
 int notify_unread(void);
 int notify_count(void);
 void notify_seen(void);
+void bt_audio_use(const char *addr, CaptureFn done); /* audifono Bluetooth como salida */
 void pane_toggle(int kind, Surf *bar, int ax, int aw);
 void pane_close(void);
 bool pane_open(void);

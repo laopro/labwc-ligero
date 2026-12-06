@@ -313,13 +313,33 @@ static char *pactl_default(const char *what) {
 typedef struct { char card[96], port[64], label[64], tv[64], profile[96]; int prio; bool usable, active; } Out;
 static Out outs[24];
 static int nouts;
+/* audifonos Bluetooth: a veces quedan con el perfil apagado (sin salida) y no salian en la lista */
+typedef struct { char addr[24], desc[64]; } BtOut;
+static BtOut bts[8];
+static int nbts;
+/* deja el audifono con audio de alta calidad (A2DP) y como salida predeterminada; $1 = direccion con "_" */
+#define BT_AUDIO_SH \
+  "c=bluez_card.$1; i=0\n" \
+  "while ! pactl list short cards | grep -qF \"$c\"; do i=$((i+1)); [ $i -gt 30 ] && exit 0; sleep .2; done\n" \
+  "info=$(LC_ALL=C pactl list cards | awk -v c=\"$c\" '/^Card #/{f=0} $0==\"\\tName: \"c{f=1} f')\n" \
+  "case $(printf '%s\\n' \"$info\" | sed -n 's/^\\tActive Profile: //p') in a2dp-sink*|headset-head-unit*) ;; *)\n" \
+  "  p=$(printf '%s\\n' \"$info\" | awk '/^\\t\\ta2dp-sink[^:]*: / && !/available: no/{sub(/^\\t\\t/,\"\");sub(/: .*/,\"\");print;exit}')\n" \
+  "  [ -z \"$p\" ] && p=$(printf '%s\\n' \"$info\" | awk '/^\\t\\theadset-head-unit[^:]*: / && !/available: no/{sub(/^\\t\\t/,\"\");sub(/: .*/,\"\");print;exit}')\n" \
+  "  [ -n \"$p\" ] && pactl set-card-profile \"$c\" \"$p\" ;; esac\n" \
+  "i=0; while :; do s=$(pactl list short sinks | awk -v a=\"bluez_output.$1\" 'index($2,a)==1{print $2;exit}')\n" \
+  "  [ -n \"$s\" ] && break; i=$((i+1)); [ $i -gt 30 ] && exit 0; sleep .2; done\n" \
+  "pactl set-default-sink \"$s\""
+void bt_audio_use(const char *addr, CaptureFn done) {
+  const char *a[] = {"sh", "-c", BT_AUDIO_SH, "sh", addr, NULL};
+  capture(a, done, NULL);
+}
 static void read_cards(void) {
   const char *a[] = {"env", "LC_ALL=C", "pactl", "list", "cards", NULL};
   char *out = run_out(a), *sv = NULL, card[96] = "", active[96] = "";
   struct { char name[96]; int prio; bool ok; } pr[48];
   int npr = 0, sec = 0; /* 1 perfiles, 2 puertos */
   Out *o = NULL;
-  nouts = 0;
+  nouts = nbts = 0;
   for (char *l = out ? strtok_r(out, "\n", &sv) : NULL; l; l = strtok_r(NULL, "\n", &sv)) {
     int tabs = strspn(l, "\t");
     l += tabs;
@@ -329,6 +349,10 @@ static void read_cards(void) {
       sec = !strncmp(l, "Profiles:", 9) ? 1 : !strncmp(l, "Ports:", 6) ? 2 : 0;
       if (!strncmp(l, "Active Profile: ", 16)) snprintf(active, sizeof active, "%s", l + 16);
       o = NULL;
+    } else if (sec == 0 && tabs == 2 && !strncmp(card, "bluez_card.", 11) && !strncmp(l, "device.description = \"", 22) && nbts < 8) {
+      BtOut *b = &bts[nbts++];
+      snprintf(b->addr, sizeof b->addr, "%s", card + 11);
+      snprintf(b->desc, sizeof b->desc, "%.*s", (int)strcspn(l + 22, "\""), l + 22);
     } else if (sec == 1 && tabs == 2 && npr < 48) {
       char *e = strstr(l, ": "), *p = strstr(l, "priority: ");
       if (!e || !p) continue;
@@ -413,6 +437,15 @@ static void sound_section(const char *title, const char *kind, const char *getde
       add(R_CHOICE, 400 + i, o->tv[0] ? o->tv : o->label, o->tv[0] ? o->label : "Click to use this output");
       shown++;
     }
+  if (base_id == 200)
+    for (int i = 0; i < nbts; i++) { /* audifono conectado sin salida de audio: se ofrece igual */
+      bool has = false;
+      for (int k = 0; k < n; k++) if (!strncmp(d[k].name, "bluez_output.", 13) && strstr(d[k].name, bts[i].addr)) has = true;
+      if (has) continue;
+      Row *r = add(R_CHOICE, 500 + i, bts[i].desc, "Bluetooth · click to use");
+      (void)r;
+      shown++;
+    }
   if (!shown) add(R_TEXT, 0, "No devices", NULL);
   free(def);
 }
@@ -462,6 +495,10 @@ static void open_mixer(void) {
   wait_child(spawn(a, -1), mixer_closed, NULL);
   pane_close();
 }
+static void bt_audio_done(const char *out, int st, void *u) {
+  bar_refresh_volume();
+  if (P.open && P.kind == PANE_VOL) { P.status[0] = 0; rebuild(); }
+}
 static void sound_act(Row *r, int part) {
   if ((r->id == 1 || r->id == 2) && part == 1) { /* icono: silenciar */
     const char *a[] = {"pactl", r->id == 1 ? "set-sink-mute" : "set-source-mute", r->id == 1 ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", "toggle", NULL};
@@ -471,6 +508,10 @@ static void sound_act(Row *r, int part) {
     rebuild();
   } else if (r->id == 3) {
     open_mixer();
+  } else if (r->id >= 500 && r->id - 500 < nbts) {
+    snprintf(P.status, sizeof P.status, "Connecting audio...");
+    surf_dirty(&P.surf);
+    bt_audio_use(bts[r->id - 500].addr, bt_audio_done);
   } else if (r->id >= 400 && r->id - 400 < nouts) {
     Out o = outs[r->id - 400];
     use_output(&o);

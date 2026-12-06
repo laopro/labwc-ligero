@@ -67,6 +67,7 @@ void settings_load(void) {
   S.show_power = flag("bar", "show_power", true);
   S.show_desk = flag("bar", "show_desktop_button", true);
   S.lock_min = num("power", "lock_minutes", 10, 0, 600);
+  S.dim_idle = flag("power", "dim_before_lock", true);
   S.suspend_min = num("power", "suspend_minutes", 30, 0, 600);
   S.bat_low = num("battery", "low", 15, 0, 50);
   S.bat_crit = num("battery", "critical", 5, 0, 30);
@@ -91,7 +92,7 @@ void settings_load(void) {
   if (old.font_px != S.font_px) fonts_reset();
   if (strcmp(old.icon_theme, S.icon_theme)) icons_reset();
   if (old.bar_top != S.bar_top || old.bar_h != S.bar_h) bars_rebuild();
-  if (old.lock_min != S.lock_min || old.suspend_min != S.suspend_min) idle_reload();
+  if (old.lock_min != S.lock_min || old.suspend_min != S.suspend_min || old.dim_idle != S.dim_idle) idle_reload();
   if (old.notif_top != S.notif_top || old.accent != S.accent || old.font_px != S.font_px) notify_settings_changed();
   bar_dirty_all();
 }

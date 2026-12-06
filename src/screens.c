@@ -113,9 +113,28 @@ static int upower_changed(sd_bus_message *m, void *u, sd_bus_error *e) {
   if (was != lid_closed) screens_changed();
   return 0;
 }
+/* al conectarse un audifono Bluetooth pasa a ser la salida, como en Windows */
+static void bt_auto_done(const char *out, int st, void *u) { bar_refresh_volume(); }
+static int bt_changed(sd_bus_message *m, void *u, sd_bus_error *e) {
+  const char *iface = NULL, *path = sd_bus_message_get_path(m), *dev = path ? strstr(path, "/dev_") : NULL;
+  if (!dev || sd_bus_message_read(m, "s", &iface) < 0 || strcmp(iface, "org.bluez.Device1")) return 0;
+  if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0) return 0;
+  while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
+    const char *k = NULL;
+    int on = 0;
+    sd_bus_message_read(m, "s", &k);
+    if (k && !strcmp(k, "Connected") && sd_bus_message_read(m, "v", "b", &on) >= 0) {
+      if (on && strlen(dev + 5) < 24) bt_audio_use(dev + 5, bt_auto_done);
+    } else sd_bus_message_skip(m, "v");
+    sd_bus_message_exit_container(m);
+  }
+  return 0;
+}
 void screens_init(void) {
   if (!G.sys) return;
   lid_read();
   sd_bus_match_signal(G.sys, NULL, "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.DBus.Properties", "PropertiesChanged",
                       upower_changed, NULL);
+  sd_bus_add_match(G.sys, NULL, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Device1'",
+                   bt_changed, NULL);
 }

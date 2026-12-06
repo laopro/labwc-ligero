@@ -1116,6 +1116,7 @@ int main(int argc, char **argv) {
 
   b = page(st, "Power", "Power");
   section(b, "When I'm away");
+  sw(b, "Dim the screen before", "Lowers the brightness 30 seconds before locking or sleeping", "power", "dim_before_lock", TRUE, FALSE);
   combo(b, "Lock the screen after", "Videos playing keep it awake", "power", "lock_minutes", "10", FALSE, "0", "Never", "5", "5 minutes", "10", "10 minutes",
         "15", "15 minutes", "30", "30 minutes", "60", "1 hour", NULL);
   combo(b, "Sleep after", NULL, "power", "suspend_minutes", "30", FALSE, "0", "Never", "15", "15 minutes", "30", "30 minutes", "60", "1 hour", "120",

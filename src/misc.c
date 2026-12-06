@@ -1,5 +1,6 @@
 /* Fondo de pantalla, bloqueo/suspension por inactividad y guardado del portapapeles */
 #include "shell.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <malloc.h>
 #include <sys/mman.h>
@@ -236,13 +237,51 @@ static int lock_signal(sd_bus_message *m, void *u, sd_bus_error *e) {
   lock();
   return 0;
 }
+/* oscurecer antes de bloquear, como Windows 10: brillo al 30 % y se devuelve al tocar algo */
+static bool dimmed;
+static void undim(void) {
+  if (!dimmed) return;
+  dimmed = false;
+  const char *v[] = {"brightnessctl", "-q", "-r", NULL};
+  spawn(v, -1);
+}
+static void dim_idled(void *d, struct ext_idle_notification_v1 *n) {
+  if (dimmed || media_playing()) return;
+  DIR *dir = opendir("/sys/class/backlight");
+  struct dirent *e;
+  long cur = -1;
+  while (dir && (e = readdir(dir))) {
+    if (e->d_name[0] == '.') continue;
+    char p[300];
+    snprintf(p, sizeof p, "/sys/class/backlight/%s/brightness", e->d_name);
+    FILE *f = fopen(p, "re");
+    if (f) { if (fscanf(f, "%ld", &cur) != 1) cur = -1; fclose(f); }
+    break;
+  }
+  if (dir) closedir(dir);
+  if (cur <= 1) return; /* sin pantalla de laptop o ya al minimo */
+  char t[24];
+  snprintf(t, sizeof t, "%ld", MAX(1, cur * 3 / 10));
+  const char *v[] = {"brightnessctl", "-q", "-s", "set", t, NULL};
+  if (spawn(v, -1) > 0) dimmed = true;
+}
+static void dim_resumed(void *d, struct ext_idle_notification_v1 *n) { undim(); }
+static const struct ext_idle_notification_v1_listener DIM_EV = {dim_idled, dim_resumed};
+static struct ext_idle_notification_v1 *idle_dim;
 static struct ext_idle_notification_v1 *idle_lock, *idle_sleep;
 void idle_reload(void) { /* minutos de ajustes; 0 = nunca */
   if (idle_lock) ext_idle_notification_v1_destroy(idle_lock);
   if (idle_sleep) ext_idle_notification_v1_destroy(idle_sleep);
-  idle_lock = idle_sleep = NULL;
+  if (idle_dim) ext_idle_notification_v1_destroy(idle_dim);
+  idle_lock = idle_sleep = idle_dim = NULL;
   resumed(NULL, NULL); resumed((void *)1, NULL);
+  undim();
   if (!G.idle || !G.seat) return;
+  int first = S.lock_min && S.suspend_min ? MIN(S.lock_min, S.suspend_min) : MAX(S.lock_min, S.suspend_min);
+  if (S.dim_idle && first) {
+    idle_dim = ext_idle_notifier_v1_get_idle_notification(G.idle, first * 60000 - 30000, G.seat);
+    ext_idle_notification_v1_add_listener(idle_dim, &DIM_EV, NULL);
+  }
   if (S.lock_min) {
     idle_lock = ext_idle_notifier_v1_get_idle_notification(G.idle, S.lock_min * 60000, G.seat);
     ext_idle_notification_v1_add_listener(idle_lock, &IDLE_EV, NULL);
