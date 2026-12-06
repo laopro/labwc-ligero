@@ -118,7 +118,7 @@ static void menu_paint(Surf *f, Ctx *c) {
     int y = item_y(i);
     if (it->sep) { fill(c, 1, y + 4, f->w - 2, 1, C_BORDER); continue; }
     bool hot = i == M.hover && it->enabled && !it->header;
-    if (hot) fill(c, 1, y, f->w - 2, ITEM_H, C_ACCENT);
+    if (hot) fill(c, 1, y, f->w - 2, ITEM_H, C_MENU_HOT); /* Windows 10: gris al pasar, no color */
     uint32_t col = hot ? C_WHITE : (!it->enabled || it->header) ? C_DIM : C_FG;
     if (it->toggle && it->checked) text_draw(c, F_NORMAL, 5, y, ITEM_H, 0, col, "✓");
     text_draw(c, it->header ? F_BOLD : F_NORMAL, 18 + it->indent * 12, y, ITEM_H, f->w - 36 - it->indent * 12, col, it->label);
@@ -722,6 +722,20 @@ static int text_mod(Ctx *c, BarData *b, int right, int pad, const char *s, int k
   hit_add(b, x, w, kind, 0);
   return x - 4;
 }
+/* reloj como Windows 10: hora arriba y fecha abajo (si la barra es alta y se muestra la fecha) */
+static int clock_mod(Ctx *c, BarData *b, int right) {
+  char *sep = strstr(clock_s, "  ");
+  if (!sep || BAR_H < 36) return text_mod(c, b, right, 9, clock_s, K_CLOCK, 0);
+  char t[32];
+  snprintf(t, sizeof t, "%.*s", (int)(sep - clock_s), clock_s);
+  const char *d = sep + 2;
+  int tw = text_width(c, F_NORMAL, t), dw = text_width(c, F_NORMAL, d), w = MAX(tw, dw) + 18, x = right - w, h = BAR_H / 2;
+  if (hot(b, K_CLOCK, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
+  text_draw(c, F_NORMAL, x + (w - tw) / 2, 2, h, 0, C_FG, t);
+  text_draw(c, F_NORMAL, x + (w - dw) / 2, h - 2, h, 0, C_FG, d);
+  hit_add(b, x, w, K_CLOCK, 0);
+  return x - 4;
+}
 static int icon_mod(Ctx *c, BarData *b, int right, int pad, const char *icon, int kind, bool line) {
   int w = 16 + 2 * pad, x = right - w;
   if (hot(b, kind, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
@@ -735,13 +749,13 @@ static int icon_mod(Ctx *c, BarData *b, int right, int pad, const char *icon, in
 static void bar_paint(Surf *f, Ctx *c) {
   BarData *b = f->data;
   b->n = 0;
-  fill(c, 0, 0, f->w, f->h, C_BG);
+  fill(c, 0, 0, f->w, f->h, C_BAR);
   /* derecha, de fuera hacia dentro */
   int r = f->w;
   if (S.show_desk) r = icon_mod(c, b, r, 12, "user-desktop-symbolic", K_DESK, true) + 4;
   r = icon_mod(c, b, r, 10, "preferences-system-notifications-symbolic", K_NOTIF, false);
   if (S.show_power) r = text_mod(c, b, r, 9, "Power", K_POWER, 0);
-  r = text_mod(c, b, r, 9, clock_s, K_CLOCK, 0);
+  r = clock_mod(c, b, r);
   if (have_bat) r = text_mod(c, b, r, 9, bat_s, K_BAT, bat_low ? C_RED : 0);
   if (*layout_s && S.show_layout) r = text_mod(c, b, r, 9, layout_s, K_LAYOUT, 0);
   r = text_mod(c, b, r, 9, vol_s, K_VOL, 0);
@@ -757,24 +771,29 @@ static void bar_paint(Surf *f, Ctx *c) {
   }
   /* izquierda: Inicio y ventanas */
   int sw = text_width(c, F_NORMAL, "Start") + 32;
-  fill(c, 0, 0, sw, BAR_H, hot(b, K_START, 0) ? C_ACCENT_HI : C_ACCENT);
+  /* Windows 10: el boton de Inicio no tiene fondo; gris al pasar o con el menu abierto */
+  if (hot(b, K_START, 0) || launcher_open()) fill(c, 0, 0, sw, BAR_H, launcher_open() ? C_ACTIVE : C_HOVER);
   text_draw(c, F_NORMAL, 16, 0, BAR_H, 0, C_WHITE, "Start");
   hit_add(b, 0, sw, K_START, 0);
-  int x = sw + 4, avail = r - x;
+  int x = sw + 2, avail = r - x;
   if (nwins) {
-    int w = CLAMP(avail / nwins - 4, 38, 190), i = 0;
+    int w = CLAMP(avail / nwins - 2, 38, 190), i = 0;
     Win *win;
     wl_list_for_each(win, &wins, link) {
       if (x + w > r) break;
-      fill(c, x, 0, w, BAR_H, win->active ? C_ACTIVE : hot(b, K_TASK, i) || win == drag.w ? C_HOVER : C_BTN);
-      fill(c, x, BAR_H - 2, w, 2, win->active ? C_ACCENT : C_BTN_LINE);
+      /* Windows 10: sin fondo; la activa mas clara con raya completa, las demas con raya corta */
+      bool h = hot(b, K_TASK, i) || win == drag.w;
+      if (win->active) fill(c, x, 0, w, BAR_H, h ? 0xff454545 : C_ACTIVE);
+      else if (h) fill(c, x, 0, w, BAR_H, C_HOVER);
+      if (win->active) fill(c, x, BAR_H - 2, w, 2, C_ACCENT_HI);
+      else fill(c, x + 6, BAR_H - 2, w - 12, 2, C_ACCENT_HI);
       pixman_image_t *ic = icon_get(win->icon, 20 * c->s, NULL);
       if (!ic) ic = icon_get("application-x-executable", 20 * c->s, NULL);
       int ix = w >= 70 ? x + 8 : x + (w - 20) / 2;
       icon_draw(c, ic, ix, (BAR_H - 20) / 2, 20);
       if (w >= 70) text_draw(c, F_NORMAL, x + 36, 0, BAR_H - 2, w - 44, C_FG, win->title ? win->title : "");
       hit_add(b, x, w, K_TASK, i);
-      x += w + 4;
+      x += w + 2;
       i++;
     }
   }

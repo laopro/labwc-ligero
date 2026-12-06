@@ -25,6 +25,7 @@ o=$(cur XKB_DEFAULT_OPTIONS); o=${o%%,*}
 switch=$(val keyboard switch "${o:-grp:win_space_toggle}")
 tap=$(val touchpad tap true); nat=$(val touchpad natural_scroll true); speed=$(val touchpad speed 0)
 dwt=$(val touchpad disable_while_typing false)
+tscroll=$(val touchpad scroll 1.0); mspeed=$(val mouse speed "$speed")   # el raton tenia la misma velocidad que el touchpad
 [ "$(val mouse acceleration false)" = true ] && accel=adaptive || accel=flat   # sin aceleracion: mejor para jugar
 
 # ---- environment (teclado y cursor) ----
@@ -38,9 +39,9 @@ setenv XCURSOR_SIZE "$csize"
 # ---- rc.xml: touchpad y raton ----
 sed -i '/<libinput>/,/<\/libinput>/c\
   <libinput>\
-    <device category="touchpad"><tap>'"$(yn "$tap")"'</tap><naturalScroll>'"$(yn "$nat")"'</naturalScroll><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
-    <device category="non-touch"><accelProfile>'"$accel"'</accelProfile><pointerSpeed>'"$speed"'</pointerSpeed></device>\
-    <device category="default"><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
+    <device category="touchpad"><tap>'"$(yn "$tap")"'</tap><naturalScroll>'"$(yn "$nat")"'</naturalScroll><pointerSpeed>'"$speed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping><scrollFactor>'"$tscroll"'</scrollFactor></device>\
+    <device category="non-touch"><accelProfile>'"$accel"'</accelProfile><pointerSpeed>'"$mspeed"'</pointerSpeed></device>\
+    <device category="default"><pointerSpeed>'"$mspeed"'</pointerSpeed><disableWhileTyping>'"$(yn "$dwt")"'</disableWhileTyping></device>\
   </libinput>' "$d/rc.xml"
 
 # ---- atajos propios (Settings > Shortcuts, archivo "shortcuts") ----
@@ -60,12 +61,12 @@ setk osd.window-switcher.style-thumbnail.item.width 170
 setk osd.window-switcher.style-thumbnail.item.height 160
 setk osd.window-switcher.style-thumbnail.item.padding 10
 setk osd.window-switcher.style-thumbnail.item.icon.size 40
-setk osd.window-switcher.style-thumbnail.item.active.bg.color "#353a45"
+setk osd.window-switcher.style-thumbnail.item.active.bg.color "#3a3a3a"
 setk osd.window-switcher.style-thumbnail.item.active.border.color "#$accent"
 setk osd.window-switcher.style-thumbnail.item.active.border.width 2
-setk osd.window-switcher.style-classic.item.active.bg.color "#$accent"
+setk osd.window-switcher.style-classic.item.active.bg.color "#3a3a3a"
 setk osd.window-switcher.style-classic.item.active.border.color "#$accent"
-setk menu.items.active.bg.color "#$accent"
+setk menu.items.active.bg.color "#414141"   # Windows 10: gris al pasar
 
 # ---- GTK: solo si no hay KDE (KDE comparte estos archivos y se deja como esta) ----
 if ! command -v plasmashell >/dev/null; then

@@ -123,6 +123,16 @@ static GtkWidget *row(GtkWidget *box, const char *title, const char *sub, GtkWid
   gtk_box_pack_start(GTK_BOX(box), r, FALSE, FALSE, 0);
   return r;
 }
+static void slider(GtkWidget *b, const char *title, const char *sub, const char *g, const char *k, char *def, double lo, double hi, double step) {
+  GtkWidget *sc = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, lo, hi, step);
+  gtk_scale_set_draw_value(GTK_SCALE(sc), FALSE);
+  gtk_widget_set_size_request(sc, 220, -1);
+  char *v = sget(g, k, def);
+  gtk_range_set_value(GTK_RANGE(sc), g_ascii_strtod(v, NULL));
+  g_free(v); g_free(def);
+  g_signal_connect(sc, "value-changed", G_CALLBACK(on_scale), key(g, k, TRUE));
+  row(b, title, sub, sc);
+}
 static GtkWidget *sw(GtkWidget *box, const char *title, const char *sub, const char *g, const char *k, gboolean def, gboolean apply) {
   GtkWidget *s = gtk_switch_new();
   gtk_switch_set_active(GTK_SWITCH(s), bget(g, k, def));
@@ -944,14 +954,14 @@ static void reset(GtkButton *b, gpointer win) {
 }
 
 static const char *CSS =
-    "window, .sidebar, stack{background:#1f2228;color:#e6e6e6}"
-    "stacksidebar list{background:#191c21;border-right:1px solid #2c3038}"
-    "stacksidebar row{padding:10px 18px;color:#c8ccd4}stacksidebar row:selected{background:#2a2e37;color:#fff;box-shadow:inset 3px 0 0 @accent}"
+    "window, .sidebar, stack{background:#1f1f1f;color:#e6e6e6}"
+    "stacksidebar list{background:#171717;border-right:1px solid #2b2b2b}"
+    "stacksidebar row{padding:10px 18px;color:#d0d0d0}stacksidebar row:selected{background:#2d2d2d;color:#fff;box-shadow:inset 3px 0 0 @accent}"
     ".title{font-size:20px;font-weight:bold;margin-bottom:6px}"
     ".section{color:@accent;font-weight:bold;margin-top:14px}"
-    ".row{background:#262a31;border-radius:6px;padding:10px 14px;margin:2px 0}"
-    ".dim{color:#8b909a;font-size:12px}"
-    "switch{background:#4a4f5b;border:none;border-radius:12px}switch:checked{background:@accent}switch slider{background:#fff;border:none;border-radius:10px;min-width:18px;min-height:18px;margin:2px}"
+    ".row{background:#2b2b2b;border-radius:0;padding:10px 14px;margin:2px 0}"
+    ".dim{color:#9a9a9a;font-size:12px}"
+    "switch{background:#5a5a5a;border:none;border-radius:12px}switch:checked{background:@accent}switch slider{background:#fff;border:none;border-radius:10px;min-width:18px;min-height:18px;margin:2px}"
     "scale highlight{background:@accent}"
     "button.suggested-action{background:@accent;color:#fff}"
     "check:checked,radio:checked{background:@accent;border-color:@accent;color:#fff}"
@@ -1069,19 +1079,15 @@ int main(int argc, char **argv) {
   languages(b, el && *el ? el : "us", ev ? ev : "");
   combo(b, "Switch language with", NULL, "keyboard", "switch", "grp:win_space_toggle", TRUE, "grp:win_space_toggle", "Win + Space", "grp:alt_shift_toggle",
         "Alt + Shift", "grp:ctrl_shift_toggle", "Ctrl + Shift", "grp:caps_toggle", "Caps Lock", NULL);
-  section(b, "Touchpad and mouse");
+  section(b, "Mouse");
+  slider(b, "Pointer speed", NULL, "mouse", "speed", sget("touchpad", "speed", "0"), -1, 1, 0.1);
+  sw(b, "Mouse acceleration", "Off is better for games: the pointer moves the same at any speed", "mouse", "acceleration", FALSE, TRUE);
+  section(b, "Touchpad");
   sw(b, "Tap to click", NULL, "touchpad", "tap", TRUE, TRUE);
   sw(b, "Natural scrolling", "Content moves with your fingers", "touchpad", "natural_scroll", TRUE, TRUE);
   sw(b, "Turn off touchpad while typing", "Leave off to move and type at the same time (games)", "touchpad", "disable_while_typing", FALSE, TRUE);
-  GtkWidget *sc = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, -1, 1, 0.1);
-  gtk_scale_set_draw_value(GTK_SCALE(sc), FALSE);
-  gtk_widget_set_size_request(sc, 220, -1);
-  char *sp = sget("touchpad", "speed", "0");
-  gtk_range_set_value(GTK_RANGE(sc), g_ascii_strtod(sp, NULL));
-  g_free(sp);
-  g_signal_connect(sc, "value-changed", G_CALLBACK(on_scale), key("touchpad", "speed", TRUE));
-  row(b, "Pointer speed", NULL, sc);
-  sw(b, "Mouse acceleration", "Off is better for games: the pointer moves the same at any speed (touchpad not affected)", "mouse", "acceleration", FALSE, TRUE);
+  slider(b, "Pointer speed", NULL, "touchpad", "speed", g_strdup("0"), -1, 1, 0.1);
+  slider(b, "Scrolling speed", "How far two fingers move the page", "touchpad", "scroll", g_strdup("1.0"), 0.2, 2, 0.1);
 
   /* Atajos */
   b = page(st, "Shortcuts", "Shortcuts");

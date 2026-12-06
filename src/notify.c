@@ -1,3 +1,4 @@
+#include <math.h>
 /* Notificaciones (org.freedesktop.Notifications) sin mako.
  * - Avisos abajo a la derecha, como antes; "osd" (volumen/brillo) abajo al centro con barra.
  * - Historial en $XDG_RUNTIME_DIR/labwc-notif.json (lo lee el panel); No molestar = archivo labwc-dnd. */
@@ -181,8 +182,8 @@ static void action_rect(Note *n, int k, int nact, int *x, int *w) {
   *w = aw;
 }
 static void paint_note(Ctx *c, Note *n, int y, int w, int idx) {
-  fill_round(c, 0, y, w, n->h, 6, C_BORDER);
-  fill_round(c, 1, y + 1, w - 2, n->h - 2, 5, idx == hover_note && hover_act < 0 ? 0xff262a31 : C_BG);
+  fill_round(c, 0, y, w, n->h, 0, C_BORDER);
+  fill_round(c, 1, y + 1, w - 2, n->h - 2, 0, idx == hover_note && hover_act < 0 ? 0xff2b2b2b : C_BG);
   pixman_image_t *ic = note_icon(n, ICON * c->s);
   int tx = PAD;
   if (ic) { icon_draw(c, ic, PAD, y + PAD, ICON); tx += ICON + PAD; }
@@ -192,12 +193,12 @@ static void paint_note(Ctx *c, Note *n, int y, int w, int idx) {
   char *lines[4];
   int nl = body_lines(c, n, tw, lines);
   for (int i = 0; i < nl; i++) {
-    text_draw(c, F_NORMAL, tx, ty, lh, tw, 0xffc8ccd4, lines[i]);
+    text_draw(c, F_NORMAL, tx, ty, lh, tw, 0xffd0d0d0, lines[i]);
     free(lines[i]);
     ty += lh;
   }
   if (n->value >= 0) {
-    fill(c, tx, ty + 4, tw, 5, 0xff3d424f);
+    fill(c, tx, ty + 4, tw, 5, 0xff3a3a3a);
     fill(c, tx, ty + 4, tw * CLAMP(n->value, 0, 100) / 100, 5, C_ACCENT);
   }
   int nact = 0, k = 0;
@@ -207,7 +208,7 @@ static void paint_note(Ctx *c, Note *n, int y, int w, int idx) {
     int ax, aw;
     action_rect(n, k, nact, &ax, &aw);
     bool hot = idx == hover_note && hover_act == i;
-    fill_round(c, ax, y + n->h - PAD - 26, aw, 26, 4, hot ? C_ACCENT : 0xff353a45);
+    fill_round(c, ax, y + n->h - PAD - 26, aw, 26, 4, hot ? C_ACCENT : 0xff3a3a3a);
     int tw2 = text_width(c, F_NORMAL, n->actions[2 * i + 1]);
     text_draw(c, F_NORMAL, ax + MAX(6, (aw - tw2) / 2), y + n->h - PAD - 26, 26, aw - 12, hot ? C_WHITE : C_FG, n->actions[2 * i + 1]);
     k++;
@@ -222,19 +223,85 @@ static void stack_paint(Surf *f, Ctx *c) {
     y += n->h + GAP;
   }
 }
+/* como el de Windows 10: caja angosta arriba a la izquierda, barra vertical, numero y el icono (dibujado aqui,
+ * con trazo blanco como los de Windows) abajo */
+#define OSD_W 64
+#define OSD_H 150
+enum { G_SPK, G_MUTE, G_SUN };
+static int g_kind, g_waves;
+static bool seg_near(float px, float py, float ax, float ay, float bx, float by, float w) {
+  float dx = bx - ax, dy = by - ay, t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  float ex = ax + t * dx - px, ey = ay + t * dy - py;
+  return ex * ex + ey * ey <= w * w;
+}
+static bool ring(float x, float y, float cx, float cy, float r, float w) {
+  float d = sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy));
+  return d >= r - w / 2 && d <= r + w / 2;
+}
+/* forma del icono en una caja de 20x20 */
+static bool glyph_in(float x, float y) {
+  if (g_kind == G_SUN) {
+    if (ring(x, y, 10, 10, 3.6f, 1.5f)) return true;
+    for (int i = 0; i < 8; i++) {
+      float a = i * 0.785398f, c = cosf(a), s = sinf(a);
+      if (seg_near(x, y, 10 + 6.2f * c, 10 + 6.2f * s, 10 + 8.6f * c, 10 + 8.6f * s, 0.75f)) return true;
+    }
+    return false;
+  }
+  /* bocina: caja y cono */
+  if (x >= 1.5f && x <= 5 && y >= 7.5f && y <= 12.5f) return true;
+  if (x >= 5 && x <= 10) {
+    float h = 2.5f + (x - 5) / 5 * 5.5f; /* media altura del cono */
+    if (y >= 10 - h && y <= 10 + h) return true;
+  }
+  if (g_kind == G_MUTE)
+    return seg_near(x, y, 12.5f, 7, 18.5f, 13, 0.8f) || seg_near(x, y, 12.5f, 13, 18.5f, 7, 0.8f);
+  if (x > 10.5f && fabsf(y - 10) < (x - 10) * 1.1f)
+    for (int i = 0; i < g_waves; i++) if (ring(x, y, 9.5f, 10, 3.5f + i * 2.8f, 1.4f)) return true;
+  return false;
+}
+static void glyph_draw(Ctx *c, int ox, int oy, uint32_t argb) {
+  int S = c->s, W = pixman_image_get_width(c->img), H = pixman_image_get_height(c->img);
+  uint32_t *px = pixman_image_get_data(c->img);
+  int stride = pixman_image_get_stride(c->img) / 4;
+  for (int y = 0; y < 20 * S; y++)
+    for (int x = 0; x < 20 * S; x++) {
+      int X = ox * S + x, Y = oy * S + y, hit = 0;
+      if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+      for (int sy = 0; sy < 4; sy++)
+        for (int sx = 0; sx < 4; sx++) hit += glyph_in((x + (sx + .5f) / 4) / S, (y + (sy + .5f) / 4) / S);
+      if (!hit) continue;
+      uint32_t a = (argb >> 24) * hit / 16, *d = &px[Y * stride + X];
+      uint32_t r = ((argb >> 16) & 255) * a / 255, g = ((argb >> 8) & 255) * a / 255, b = (argb & 255) * a / 255, k = 255 - a;
+      *d = ((a + (*d >> 24) * k / 255) << 24) | ((r + ((*d >> 16) & 255) * k / 255) << 16) | ((g + ((*d >> 8) & 255) * k / 255) << 8) |
+           (b + (*d & 255) * k / 255);
+    }
+}
 static void osd_paint(Surf *f, Ctx *c) {
   for (Note *n = notes; n; n = n->next) {
     if (!n->osd) continue;
-    fill_round(c, 0, 0, f->w, f->h, 6, C_BORDER);
-    fill_round(c, 1, 1, f->w - 2, f->h - 2, 5, C_BG);
-    pixman_image_t *ic = note_icon(n, 24 * c->s);
-    int tx = 12;
-    if (ic) { icon_draw(c, ic, 12, (f->h - 24) / 2, 24); tx = 46; }
-    if (n->value >= 0) {
-      text_draw(c, F_NORMAL, tx, 6, 20, f->w - tx - 12, C_FG, n->summary);
-      fill(c, tx, 32, f->w - tx - 14, 5, 0xff3d424f);
-      fill(c, tx, 32, (f->w - tx - 14) * CLAMP(n->value, 0, 100) / 100, 5, C_ACCENT);
-    } else text_draw(c, F_NORMAL, tx, 0, f->h, f->w - tx - 12, C_FG, n->summary);
+    fill(c, 0, 0, f->w, f->h, 0xff1f1f1f);
+    int cx = f->w / 2;
+    if (n->value < 0) { /* microfono: solo el icono */
+      pixman_image_t *ic = note_icon(n, 20 * c->s);
+      if (ic) icon_draw(c, ic, cx - 10, (f->h - 20) / 2, 20);
+      break;
+    }
+    bool off = n->summary && strstr(n->summary, "Muted");
+    /* barra gruesa que se llena desde abajo, con el tope blanco (como la imagen de Windows 10) */
+    int v = CLAMP(n->value, 0, 100), bw = 10, top = 22, len = 82, y = top + len - len * v / 100;
+    fill(c, cx - bw / 2, top, bw, len, 0xff4d4d4d);
+    fill(c, cx - bw / 2, y, bw, top + len - y, off ? 0xff8a8a8a : C_ACCENT);
+    int ty = CLAMP(y - 5, top - 5, top + len - 5);
+    fill(c, cx - bw / 2, ty, bw, 10, 0xffffffff);
+    if (off) { g_kind = G_MUTE; glyph_draw(c, cx - 10, 116, 0xffffffff); } /* silenciado: bocina tachada en lugar del numero */
+    else {
+      char num[8];
+      snprintf(num, sizeof num, "%d", v);
+      int tw = text_width(c, F_NORMAL, num);
+      text_draw(c, F_NORMAL, cx - tw / 2, 114, 24, tw + 2, 0xffffffff, num);
+    }
     break;
   }
 }
@@ -268,8 +335,8 @@ static void relayout(void) {
   if (has_osd && !osd.s && screen) {
     surf_init(&osd);
     osd.paint = osd_paint;
-    surf_layer(&osd, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM, 260, 46, 0, "osd");
-    zwlr_layer_surface_v1_set_margin(osd.ls, 0, 0, 30, 0);
+    surf_layer(&osd, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, OSD_W, OSD_H, 0, "osd");
+    zwlr_layer_surface_v1_set_margin(osd.ls, 50, 0, 0, 50); /* arriba a la izquierda, como Windows 10 */
     struct wl_region *none = wl_compositor_create_region(G.comp);
     wl_surface_set_input_region(osd.s, none); /* los clics la atraviesan */
     wl_region_destroy(none);

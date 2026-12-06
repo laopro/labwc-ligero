@@ -28,17 +28,20 @@
 #define CLAMP(v, a, b) MIN(MAX(v, a), b)
 
 /* colores (ARGB) iguales a los del estilo anterior */
-#define C_BG 0xff1f2228
-#define C_FG 0xffe6e6e6
-#define C_DIM 0xff70757f
+/* colores de Windows 10 en modo oscuro */
+#define C_BAR 0xff101010
+#define C_BG 0xff1f1f1f
+#define C_FG 0xfff2f2f2
+#define C_DIM 0xff8a8a8a
 #define C_ACCENT S.accent
 #define C_ACCENT_HI S.accent_hi
-#define C_BTN 0xff2a2e37
-#define C_BTN_LINE 0xff4a4f5b
-#define C_HOVER 0xff353a45
-#define C_ACTIVE 0xff3d424f
-#define C_MENU 0xff2b2e36
-#define C_BORDER 0xff3a3f4b
+#define C_BTN 0xff2b2b2b
+#define C_BTN_LINE 0xff5a5a5a
+#define C_HOVER 0xff2f2f2f
+#define C_ACTIVE 0xff3a3a3a
+#define C_MENU 0xff2b2b2b
+#define C_MENU_HOT 0xff414141
+#define C_BORDER 0xff454545
 #define C_RED 0xffe81123
 #define C_WHITE 0xffffffff
 
