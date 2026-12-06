@@ -236,6 +236,9 @@ pixman_image_t *icon_from_memory(const uint8_t *buf, size_t len, int px);
 /* notify.c: historial para el panel */
 typedef struct { uint32_t id; const char *app, *summary, *body, *icon, *entry; } NoteView;
 int notify_history(NoteView *out, int max);
+int notify_unread(void);
+int notify_count(void);
+void notify_seen(void);
 void pane_toggle(int kind, Surf *bar, int ax, int aw);
 void pane_close(void);
 bool pane_open(void);

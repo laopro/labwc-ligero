@@ -763,11 +763,11 @@ void pane_key(uint32_t sym, const char *utf8) {
 static void draw_switch(Ctx *c, int x, int y, bool on) {
   if (on) {
     fill_round(c, x, y, 38, 20, 10, C_ACCENT);
-    fill_round(c, x + 21, y + 3, 14, 14, 7, C_WHITE);
+    fill_round(c, x + 23, y + 5, 10, 10, 5, C_WHITE);
   } else {
-    fill_round(c, x, y, 38, 20, 10, C_BTN_LINE);
-    fill_round(c, x + 1, y + 1, 36, 18, 9, C_BG);
-    fill_round(c, x + 4, y + 4, 12, 12, 6, C_FG);
+    fill_round(c, x, y, 38, 20, 10, 0xffcccccc);  /* apagado: contorno claro, como Windows 10 */
+    fill_round(c, x + 2, y + 2, 34, 16, 8, C_BG);
+    fill_round(c, x + 5, y + 5, 10, 10, 5, 0xffcccccc);
   }
 }
 static void draw_icon(Ctx *c, const char *name, int x, int y, int px) {
@@ -784,7 +784,6 @@ static void pane_paint(Surf *f, Ctx *c) {
   fill(c, f->w - 1, 0, 1, f->h, C_BORDER);
   if (S.bar_top) fill(c, 0, f->h - 1, f->w, 1, C_BORDER);
   else fill(c, 0, 0, f->w, 1, C_BORDER);
-  fill(c, 1, S.bar_top ? 0 : f->h - 2, f->w - 2, 2, C_ACCENT); /* linea de color junto a la barra */
   for (int i = 0; i < P.n; i++) {
     Row *r = &P.r[i];
     int y = row_y(i), h = row_h(r->k), w = f->w - 2 * PAD;
@@ -795,35 +794,35 @@ static void pane_paint(Surf *f, Ctx *c) {
     case R_TEXT: text_draw(c, F_NORMAL, PAD, y, h, w, C_DIM, r->text); break;
     case R_SEP: fill(c, PAD, y + h / 2, w, 1, C_BORDER); break;
     case R_TOGGLE:
-      if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 4, C_HOVER);
+      if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 0, C_HOVER);
       text_draw(c, F_BOLD, PAD, y, h, w - 50, C_FG, r->text);
       draw_switch(c, PW - PAD - 38, y + (h - 20) / 2, r->on);
       break;
     case R_SLIDER: {
       int x0 = slider_x0(r), sw = slider_w(r), cy = y + h / 2, fx = x0 + sw * CLAMP(r->val, 0, 100) / 100;
       if (r->icon[0]) {
-        if (hot && P.drag < 0) fill_round(c, PAD - 4, cy - 13, 26, 26, 4, C_HOVER);
+        if (hot && P.drag < 0) fill_round(c, PAD - 4, cy - 13, 26, 26, 0, C_HOVER);
         draw_icon(c, r->icon, PAD, cy - 9, 18);
       }
-      fill_round(c, x0, cy - 2, sw, 4, 2, C_BTN_LINE);
-      if (!r->muted) fill_round(c, x0, cy - 2, MAX(4, fx - x0), 4, 2, C_ACCENT);
-      fill_round(c, fx - 8, cy - 8, 16, 16, 8, i == P.drag ? C_WHITE : 0xffd8d8d8);
+      fill(c, x0, cy - 1, sw, 2, 0xff999999);                       /* deslizador de Windows 10 */
+      if (!r->muted) fill(c, x0, cy - 1, fx - x0, 2, C_ACCENT);
+      fill_round(c, fx - 4, cy - 12, 8, 24, 4, r->muted ? 0xff999999 : i == P.drag ? C_WHITE : C_ACCENT);
       char t[16];
       snprintf(t, sizeof t, r->muted ? "Muted" : "%d%%", r->val);
       text_draw(c, F_NORMAL, PW - PAD - VAL_W + 6, y, h, VAL_W, r->muted ? C_DIM : C_FG, t);
       break;
     }
     case R_CHOICE:
-      if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 4, C_HOVER);
-      if (r->on) fill_round(c, PAD - 6, y + 10, 3, h - 20, 1, C_ACCENT);
+      if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 0, C_HOVER);
+      if (r->on) fill(c, PAD - 6, y + 10, 3, h - 20, C_ACCENT);
       if (r->sub[0]) {
         text_draw(c, r->on ? F_BOLD : F_NORMAL, PAD + 4, y + 4, 20, w - 4, C_FG, r->text);
         text_draw(c, F_NORMAL, PAD + 4, y + 22, 18, w - 4, C_DIM, r->sub);
       } else text_draw(c, r->on ? F_BOLD : F_NORMAL, PAD + 4, y, h, w - 4, C_FG, r->text);
       break;
     case R_ITEM: {
-      if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 4, C_HOVER);
-      if (r->on) fill_round(c, PAD - 6, y + 10, 3, h - 20, 1, C_ACCENT);
+      if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 0, C_HOVER);
+      if (r->on) fill(c, PAD - 6, y + 10, 3, h - 20, C_ACCENT);
       draw_icon(c, r->icon, PAD + 2, y + (h - 20) / 2, 20);
       int tw = w - 32 - (r->trash ? 28 : 0);
       text_draw(c, r->on ? F_BOLD : F_NORMAL, PAD + 32, y + 4, 20, tw, C_FG, r->text);
@@ -839,8 +838,8 @@ static void pane_paint(Surf *f, Ctx *c) {
     }
     case R_ENTRY: {
       int bw = 78, ew = w - bw - 8 - 30;
-      fill_round(c, PAD, y + 6, ew, h - 12, 4, C_ACCENT);
-      fill_round(c, PAD + 1, y + 7, ew - 2, h - 14, 3, C_BTN);
+      fill_round(c, PAD, y + 6, ew, h - 12, 0, C_ACCENT);
+      fill_round(c, PAD + 1, y + 7, ew - 2, h - 14, 0, C_BTN);
       char shown[160];
       if (P.show_pw) snprintf(shown, sizeof shown, "%s", P.pw);
       else { size_t n = 0; for (const char *s = P.pw; *s && n + 4 < sizeof shown; s++) if ((*s & 0xc0) != 0x80) { memcpy(shown + n, "\xe2\x80\xa2", 3); n += 3; } shown[n] = 0; }
@@ -848,7 +847,7 @@ static void pane_paint(Surf *f, Ctx *c) {
       if (*P.pw) fill(c, MIN(tx + tw + 1, PAD + ew - 8), y + 14, 1, h - 28, C_FG);
       else fill(c, tx, y + 14, 1, h - 28, C_FG);
       draw_icon(c, P.show_pw ? "view-conceal-symbolic" : "view-reveal-symbolic", PAD + ew + 6, y + (h - 18) / 2, 18);
-      fill_round(c, PW - PAD - bw, y + 6, bw, h - 12, 4, C_ACCENT);
+      fill_round(c, PW - PAD - bw, y + 6, bw, h - 12, 0, C_ACCENT);
       text_draw(c, F_NORMAL, PW - PAD - bw + 10, y + 6, h - 12, bw - 20, C_WHITE, "Connect");
       break;
     }
@@ -970,6 +969,7 @@ void pane_close(void) {
   free(wifi_nets); wifi_nets = NULL;
   free(wifi_known); wifi_known = NULL;
   bar_set_layer();
+  bar_dirty_all(); /* el icono de avisos puede haber cambiado */
   malloc_trim(0); /* lo que se abrio y se cerro vuelve al sistema */
 }
 
@@ -986,6 +986,7 @@ void pane_toggle(int kind, Surf *bar, int ax, int aw) {
   P.status[0] = 0;
   P.open = true; /* los constructores pueden llamar rebuild */
   if (kind == PANE_NET) wifi_query(false);
+  if (kind == PANE_NOTIF) notify_seen();
   build_rows();
   if (!P.n) { P.open = false; return; }
   /* altura fija al abrir (con margen para listas que crecen); lo que no cabe se desplaza con la rueda */

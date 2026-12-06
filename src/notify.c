@@ -87,7 +87,14 @@ static void history_write(void) {
   }
   free(tmp); free(p);
 }
+/* icono de avisos de la barra: lleno si hay avisos sin ver (como el Centro de actividades de Windows 10) */
+static int unread;
+int notify_unread(void) { return unread; }
+int notify_count(void) { int k = 0; for (Hist *h = hist; h; h = h->next) k++; return k; }
+void notify_seen(void) { if (unread) { unread = 0; bar_dirty_all(); } }
 static void history_add(Note *n) {
+  unread++;
+  bar_dirty_all();
   Hist *h = calloc(1, sizeof *h);
   h->id = n->id;
   h->app = strdup(n->app); h->summary = strdup(n->summary); h->body = strdup(n->body);
@@ -208,7 +215,7 @@ static void paint_note(Ctx *c, Note *n, int y, int w, int idx) {
     int ax, aw;
     action_rect(n, k, nact, &ax, &aw);
     bool hot = idx == hover_note && hover_act == i;
-    fill_round(c, ax, y + n->h - PAD - 26, aw, 26, 4, hot ? C_ACCENT : 0xff3a3a3a);
+    fill(c, ax, y + n->h - PAD - 26, aw, 26, hot ? 0xff4a4a4a : 0xff3a3a3a);
     int tw2 = text_width(c, F_NORMAL, n->actions[2 * i + 1]);
     text_draw(c, F_NORMAL, ax + MAX(6, (aw - tw2) / 2), y + n->h - PAD - 26, 26, aw - 12, hot ? C_WHITE : C_FG, n->actions[2 * i + 1]);
     k++;

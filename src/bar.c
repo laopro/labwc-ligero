@@ -63,7 +63,7 @@ static struct {
   void (*free_data)(void *);
   bool open;
 } M;
-#define ITEM_H 28
+#define ITEM_H 26
 #define SEP_H 9
 
 static bool flag_up(void) {
@@ -111,17 +111,17 @@ static int item_y(int i) {
   return y;
 }
 static void menu_paint(Surf *f, Ctx *c) {
-  fill(c, 0, 0, f->w, f->h, C_BORDER);
+  fill(c, 0, 0, f->w, f->h, 0xff7a7a7a);  /* borde fino gris claro, como Windows 10 */
   fill(c, 1, 1, f->w - 2, f->h - 2, C_MENU);
   for (int i = 0; i < M.n; i++) {
     MItem *it = &M.items[i];
     int y = item_y(i);
-    if (it->sep) { fill(c, 1, y + 4, f->w - 2, 1, C_BORDER); continue; }
+    if (it->sep) { fill(c, 30, y + 4, f->w - 38, 1, 0xff5a5a5a); continue; }
     bool hot = i == M.hover && it->enabled && !it->header;
-    if (hot) fill(c, 1, y, f->w - 2, ITEM_H, C_MENU_HOT); /* Windows 10: gris al pasar, no color */
+    if (hot) fill(c, 3, y, f->w - 6, ITEM_H, C_MENU_HOT); /* Windows 10: gris al pasar, no color */
     uint32_t col = hot ? C_WHITE : (!it->enabled || it->header) ? C_DIM : C_FG;
-    if (it->toggle && it->checked) text_draw(c, F_NORMAL, 5, y, ITEM_H, 0, col, "✓");
-    text_draw(c, it->header ? F_BOLD : F_NORMAL, 18 + it->indent * 12, y, ITEM_H, f->w - 36 - it->indent * 12, col, it->label);
+    if (it->toggle && it->checked) text_draw(c, F_NORMAL, 10, y, ITEM_H, 0, col, "✓");
+    text_draw(c, it->header ? F_BOLD : F_NORMAL, 32 + it->indent * 12, y, ITEM_H, f->w - 48 - it->indent * 12, col, it->label);
   }
 }
 static int menu_at(int y) {
@@ -181,7 +181,7 @@ void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *
   Ctx t = {NULL, bar->scale};
   int w = 160, h = 8;
   for (int i = 0; i < n; i++) {
-    if (!items[i].sep) w = MAX(w, text_width(&t, items[i].header ? F_BOLD : F_NORMAL, items[i].label) + 40 + items[i].indent * 12);
+    if (!items[i].sep) w = MAX(w, text_width(&t, items[i].header ? F_BOLD : F_NORMAL, items[i].label) + 64 + items[i].indent * 12);
     h += items[i].sep ? SEP_H : ITEM_H;
   }
   w = MIN(w, 480);
@@ -736,6 +736,26 @@ static int clock_mod(Ctx *c, BarData *b, int right) {
   hit_add(b, x, w, K_CLOCK, 0);
   return x - 4;
 }
+/* globo del Centro de actividades: vacio sin avisos, con rayas si hay avisos vistos, lleno si hay nuevos */
+static int notif_mod(Ctx *c, BarData *b, int right) {
+  int w = 40, x = right - w, bx = x + 12, by = (BAR_H - 14) / 2, unread = notify_unread();
+  if (hot(b, K_NOTIF, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
+  uint32_t col = C_WHITE;
+  if (unread) fill(c, bx, by, 16, 11, col);
+  else {
+    fill(c, bx, by, 16, 1, col); fill(c, bx, by + 10, 16, 1, col);
+    fill(c, bx, by, 1, 11, col); fill(c, bx + 15, by, 1, 11, col);
+    if (notify_count()) for (int i = 0; i < 3; i++) fill(c, bx + 4, by + 3 + i * 2, 8, 1, col);
+  }
+  fill(c, bx + 3, by + 11, 3, 1, col); fill(c, bx + 3, by + 12, 2, 1, col); fill(c, bx + 3, by + 13, 1, 1, col); /* colita */
+  if (unread) { /* numero de avisos nuevos */
+    char t[8];
+    snprintf(t, sizeof t, "%d", MIN(unread, 9));
+    text_draw(c, F_NORMAL, bx + 4, by - 3, 16, 10, C_BAR, t);
+  }
+  hit_add(b, x, w, K_NOTIF, 0);
+  return x - 4;
+}
 static int icon_mod(Ctx *c, BarData *b, int right, int pad, const char *icon, int kind, bool line) {
   int w = 16 + 2 * pad, x = right - w;
   if (hot(b, kind, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
@@ -752,8 +772,13 @@ static void bar_paint(Surf *f, Ctx *c) {
   fill(c, 0, 0, f->w, f->h, C_BAR);
   /* derecha, de fuera hacia dentro */
   int r = f->w;
-  if (S.show_desk) r = icon_mod(c, b, r, 12, "user-desktop-symbolic", K_DESK, true) + 4;
-  r = icon_mod(c, b, r, 10, "preferences-system-notifications-symbolic", K_NOTIF, false);
+  if (S.show_desk) { /* "mostrar escritorio" de Windows 10: una franja angosta al final, sin icono */
+    r -= 6;
+    fill(c, r, 0, 1, BAR_H, 0xff5a5a5a);
+    if (hot(b, K_DESK, 0)) fill(c, r + 1, 0, 5, BAR_H, C_HOVER);
+    hit_add(b, r, 6, K_DESK, 0);
+  }
+  r = notif_mod(c, b, r);
   if (S.show_power) r = text_mod(c, b, r, 9, "Power", K_POWER, 0);
   r = clock_mod(c, b, r);
   if (have_bat) r = text_mod(c, b, r, 9, bat_s, K_BAT, bat_low ? C_RED : 0);

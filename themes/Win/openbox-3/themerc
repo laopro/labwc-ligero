@@ -9,7 +9,7 @@ window.button.width: 46
 window.button.spacing: 0
 menu.overlap: 0
 menu.border.width: 1
-menu.border.color: #454545
+menu.border.color: #7a7a7a
 menu.title.bg: flat solid
 menu.title.bg.color: #2b2b2b
 menu.title.text.color: #ffffff
@@ -17,7 +17,7 @@ menu.items.bg: flat solid
 menu.items.bg.color: #2b2b2b
 menu.items.text.color: #ffffff
 menu.items.disabled.text.color: #7a7a7a
-menu.items.padding.y: 6
+menu.items.padding.y: 4
 menu.items.active.bg: flat solid
 menu.items.active.bg.color: #414141
 menu.items.active.text.color: #ffffff
@@ -52,3 +52,4 @@ osd.border.width: 1
 osd.border.color: #454545
 osd.label.bg: parentrelative
 osd.label.text.color: #ffffff
+menu.items.padding.x: 24
