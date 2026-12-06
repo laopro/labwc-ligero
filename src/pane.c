@@ -37,6 +37,7 @@ static struct {
   char adapter[128];
   sd_event_source *scan_timer;
   int scan_ticks;
+  bool bt_checked; /* ya se revisaron los audifonos conectados al abrir */
 } P = {.hover = -1, .drag = -1};
 
 #define PW 360
@@ -320,15 +321,15 @@ static int nbts;
 /* deja el audifono con audio de alta calidad (A2DP) y como salida predeterminada; $1 = direccion con "_" */
 #define BT_AUDIO_SH \
   "c=bluez_card.$1; i=0\n" \
-  "while ! pactl list short cards | grep -qF \"$c\"; do i=$((i+1)); [ $i -gt 30 ] && exit 0; sleep .2; done\n" \
+  "while ! pactl list short cards | grep -qF \"$c\"; do i=$((i+1)); [ $i -gt 50 ] && exit 2; sleep .2; done\n" \
   "info=$(LC_ALL=C pactl list cards | awk -v c=\"$c\" '/^Card #/{f=0} $0==\"\\tName: \"c{f=1} f')\n" \
   "case $(printf '%s\\n' \"$info\" | sed -n 's/^\\tActive Profile: //p') in a2dp-sink*|headset-head-unit*) ;; *)\n" \
   "  p=$(printf '%s\\n' \"$info\" | awk '/^\\t\\ta2dp-sink[^:]*: / && !/available: no/{sub(/^\\t\\t/,\"\");sub(/: .*/,\"\");print;exit}')\n" \
   "  [ -z \"$p\" ] && p=$(printf '%s\\n' \"$info\" | awk '/^\\t\\theadset-head-unit[^:]*: / && !/available: no/{sub(/^\\t\\t/,\"\");sub(/: .*/,\"\");print;exit}')\n" \
   "  [ -n \"$p\" ] && pactl set-card-profile \"$c\" \"$p\" ;; esac\n" \
   "i=0; while :; do s=$(pactl list short sinks | awk -v a=\"bluez_output.$1\" 'index($2,a)==1{print $2;exit}')\n" \
-  "  [ -n \"$s\" ] && break; i=$((i+1)); [ $i -gt 30 ] && exit 0; sleep .2; done\n" \
-  "pactl set-default-sink \"$s\""
+  "  [ -n \"$s\" ] && break; i=$((i+1)); [ $i -gt 30 ] && exit 2; sleep .2; done\n" \
+  "pactl set-default-sink \"$s\" && echo ok" /* capture() no da el codigo de salida: se avisa por la salida */
 void bt_audio_use(const char *addr, CaptureFn done) {
   const char *a[] = {"sh", "-c", BT_AUDIO_SH, "sh", addr, NULL};
   capture(a, done, NULL);
@@ -595,9 +596,11 @@ static void bt_rows(void) {
     for (int i = 0; i < n; i++) {
       int rank = dv[i].connected ? 0 : dv[i].paired ? 1 : 2;
       if (rank != pass) continue;
+      if (rank == 2 && strlen(dv[i].name) == 17 && dv[i].name[2] == '-' && dv[i].name[5] == '-') continue; /* sin nombre */
       char sub[96];
       if (dv[i].connected && dv[i].battery >= 0) snprintf(sub, sizeof sub, "Connected · battery %d%%", dv[i].battery);
       else snprintf(sub, sizeof sub, "%s", dv[i].connected ? "Connected · click to disconnect" : dv[i].paired ? "Paired · click to connect" : "Click to pair");
+      if (dv[i].connected && dv[i].paired && !P.bt_checked) bt_ensure(dv[i].path);
       Row *r = add(R_ITEM, 100 + i, dv[i].name, sub);
       r->on = dv[i].connected;
       r->trash = dv[i].paired;
@@ -606,14 +609,60 @@ static void bt_rows(void) {
       r->val = dv[i].connected ? 2 : dv[i].paired ? 1 : 0;
     }
   add(R_BUTTON, 2, P.scan_timer ? "Searching..." : "Search for devices", NULL);
+  P.bt_checked = true;
 }
 static int bt_done(sd_bus_message *m, void *u, sd_bus_error *e) {
   const sd_bus_error *err = sd_bus_message_get_error(m);
   say(err ? "Could not do it" : (const char *)u);
   return 0;
 }
+static char bt_path[128], bt_name[96];
+/* el resultado tambien como aviso: el panel puede estar cerrado */
+static void bt_tell(const char *title, const char *body) { notify_local("bluetooth", title, body); }
+static int bt_tries;
+static int bt_connected(sd_bus_message *m, void *u, sd_bus_error *e);
+static int bt_retry(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  sd_bus_call_method_async(G.sys, NULL, "org.bluez", bt_path, "org.bluez.Device1", "Connect", bt_connected, u, "");
+  return 0;
+}
+static int bt_connected(sd_bus_message *m, void *u, sd_bus_error *e) {
+  const sd_bus_error *err = sd_bus_message_get_error(m);
+  if (!err || sd_bus_error_has_name(err, "org.bluez.Error.AlreadyConnected")) {
+    say("Connected");
+    return 0;
+  }
+  /* recien emparejados (o recien sacados del estuche) muchos audifonos rechazan el primer intento: reintentar */
+  const char *msg = err->message ? err->message : "";
+  if (++bt_tries < 5 && (sd_bus_error_has_name(err, "org.bluez.Error.InProgress") || sd_bus_error_has_name(err, "org.bluez.Error.Failed") ||
+                         strstr(msg, "busy") || strstr(msg, "socket") || strstr(msg, "refused") || strstr(msg, "page-timeout"))) {
+    say("Connecting...");
+    timer_after(4000, bt_retry, u);
+    return 0;
+  }
+  /* llaves viejas (p. ej. se emparejo en otro sistema o se reinicio el audifono): olvidar y volver a emparejar */
+  if (u && (strstr(err->message ? err->message : "", "key") || sd_bus_error_has_name(err, "org.bluez.Error.AuthenticationFailed") ||
+            sd_bus_error_has_name(err, "org.bluez.Error.AuthenticationRejected") || strstr(err->message ? err->message : "", "Permission"))) {
+    sd_bus_call_method_async(G.sys, NULL, "org.bluez", P.adapter, "org.bluez.Adapter1", "RemoveDevice", NULL, NULL, "o", (const char *)u);
+    say("It needs pairing again: put it in pairing mode and click Search");
+    bt_tell(bt_name, "It needs pairing again: put it in pairing mode, open Bluetooth and click Search");
+  } else { say("Couldn't connect. Is it turned on and nearby?"); bt_tell(bt_name, "Couldn't connect. Is it turned on, out of its case and nearby?"); }
+  return 0;
+}
+static int bt_paired(sd_bus_message *m, void *u, sd_bus_error *e) {
+  /* lo que sigue (confianza, conectar el audio, cambiar la salida, aviso) lo hace screens.c al ver el cambio en BlueZ */
+  const sd_bus_error *err = sd_bus_message_get_error(m);
+  if (err && !sd_bus_error_has_name(err, "org.bluez.Error.AlreadyExists") && !sd_bus_error_has_name(err, "org.bluez.Error.InProgress")) {
+    say("Couldn't pair. Put it in pairing mode (usually hold its button) and try again");
+    bt_tell(bt_name, "Couldn't pair. Put it in pairing mode (usually hold its button) and try again");
+    return 0;
+  }
+  say("Paired. Connecting...");
+  bt_ensure(bt_path);
+  return 0;
+}
 static int bt_scan_tick(sd_event_source *s, uint64_t t, void *u) {
-  if (++P.scan_ticks >= 10 || !P.open || P.kind != PANE_BT) {
+  if (++P.scan_ticks >= 15 || !P.open || P.kind != PANE_BT) {
     sd_bus_call_method_async(G.sys, NULL, "org.bluez", P.adapter, "org.bluez.Adapter1", "StopDiscovery", NULL, NULL, "");
     sd_event_source_unref(P.scan_timer);
     P.scan_timer = NULL;
@@ -633,6 +682,7 @@ static void bt_act(Row *r, int part) {
     sd_bus_set_property(G.sys, "org.bluez", P.adapter, "org.bluez.Adapter1", "Powered", NULL, "b", (int)!r->on);
     rebuild();
   } else if (r->id == 2 && !P.scan_timer && P.adapter[0]) {
+    sd_bus_set_property(G.sys, "org.bluez", P.adapter, "org.bluez.Adapter1", "Pairable", NULL, "b", 1);
     sd_bus_call_method_async(G.sys, NULL, "org.bluez", P.adapter, "org.bluez.Adapter1", "StartDiscovery", NULL, NULL, "");
     P.scan_ticks = 0;
     P.scan_timer = timer_after(2000, bt_scan_tick, NULL);
@@ -645,11 +695,26 @@ static void bt_act(Row *r, int part) {
       sd_bus_call_method_async(G.sys, NULL, "org.bluez", r->data, "org.bluez.Device1", "Disconnect", bt_done, "Disconnected", "");
       say("Disconnecting...");
     } else if (r->val == 1) {
-      sd_bus_call_method_async(G.sys, NULL, "org.bluez", r->data, "org.bluez.Device1", "Connect", bt_done, "Connected", "");
+      snprintf(bt_path, sizeof bt_path, "%s", r->data);
+      snprintf(bt_name, sizeof bt_name, "%s", r->text);
+      bt_tries = 0;
+      sd_bus_call_method_async(G.sys, NULL, "org.bluez", r->data, "org.bluez.Device1", "Connect", bt_connected, bt_path, "");
       say("Connecting...");
     } else {
+      /* la busqueda estorba al emparejar; y sin "Pairable" BlueZ no guarda las llaves y luego no reconecta */
+      if (P.scan_timer) { sd_event_source_disable_unref(P.scan_timer); P.scan_timer = NULL; }
+      sd_bus_call_method_async(G.sys, NULL, "org.bluez", P.adapter, "org.bluez.Adapter1", "StopDiscovery", NULL, NULL, "");
+      sd_bus_set_property(G.sys, "org.bluez", P.adapter, "org.bluez.Adapter1", "Pairable", NULL, "b", 1);
+      snprintf(bt_path, sizeof bt_path, "%s", r->data);
+      snprintf(bt_name, sizeof bt_name, "%s", r->text);
+      /* de confianza ANTES de emparejar: al terminar, el audifono abre el audio por su cuenta y BlueZ lo deja
+       * pasar sin preguntar (en KDE es la notificacion "Trust this device"; si nadie contesta, el audio se traba) */
       sd_bus_set_property(G.sys, "org.bluez", r->data, "org.bluez.Device1", "Trusted", NULL, "b", 1);
-      sd_bus_call_method_async(G.sys, NULL, "org.bluez", r->data, "org.bluez.Device1", "Pair", bt_done, "Paired", "");
+      sd_bus_message *pm = NULL; /* emparejar puede tardar: hasta 40 s */
+      if (sd_bus_message_new_method_call(G.sys, &pm, "org.bluez", r->data, "org.bluez.Device1", "Pair") >= 0) {
+        sd_bus_call_async(G.sys, NULL, pm, bt_paired, NULL, 40000000);
+        sd_bus_message_unref(pm);
+      }
       say("Pairing...");
     }
   }
@@ -1021,6 +1086,7 @@ void pane_toggle(int kind, Surf *bar, int ax, int aw) {
   panel("close"); /* cierra Inicio y los paneles viejos */
   if (!bar->ls) return;
   P.kind = kind;
+  P.bt_checked = false;
   P.bar = bar;
   P.ax = ax; P.aw = aw;
   P.scroll = 0;

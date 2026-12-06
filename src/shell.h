@@ -240,7 +240,8 @@ int notify_history(NoteView *out, int max);
 int notify_unread(void);
 int notify_count(void);
 void notify_seen(void);
-void bt_audio_use(const char *addr, CaptureFn done); /* audifono Bluetooth como salida */
+void bt_audio_use(const char *addr, CaptureFn done);
+void bt_ensure(const char *path); /* dispositivo Bluetooth: confianza + audio funcionando */ /* audifono Bluetooth como salida */
 void pane_toggle(int kind, Surf *bar, int ax, int aw);
 void pane_close(void);
 bool pane_open(void);
