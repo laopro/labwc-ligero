@@ -19,7 +19,20 @@ ask()  { [ $YES = 1 ] && return 0; printf '%s [S/n] ' "$1" >&3; read -r r </dev/
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 if command -v sudo >/dev/null; then SUDO=sudo; elif command -v doas >/dev/null; then SUDO=doas; else SUDO=; fi
-root() { if [ -n "$SUDO" ]; then echo "+ $SUDO $*" >> "$LOG"; $SUDO "$@" </dev/tty 2>>"$LOG"; else su -c "$*" </dev/tty; fi; }
+# pedir la contrasena antes de tocar nada: 3 intentos; si falla, no se instala a medias
+auth() {
+  [ -n "${AUTH_OK:-}" ] && return 0
+  i=0
+  while [ $i -lt 3 ]; do
+    i=$((i + 1))
+    if [ "$SUDO" = sudo ]; then sudo -v </dev/tty && { AUTH_OK=1; return 0; }
+    elif [ "$SUDO" = doas ]; then doas true </dev/tty && { AUTH_OK=1; return 0; }
+    else AUTH_OK=1; return 0; fi   # con su se pregunta en cada orden
+    [ $i -lt 3 ] && printf '\033[1;33m!!\033[0m Contrasena incorrecta, intenta otra vez (%s de 3)\n' $((i + 1)) >&3
+  done
+  die "Contrasena incorrecta. No se cambio nada importante; vuelve a correr: labwc-ligero update"
+}
+root() { auth; if [ -n "$SUDO" ]; then echo "+ $SUDO $*" >> "$LOG"; $SUDO "$@" </dev/tty 2>>"$LOG"; else su -c "$*" </dev/tty; fi; }
 
 # ---------- paquetes ----------
 CORE="labwc foot swaylock grim slurp wl-clipboard wlr-randr"
@@ -79,7 +92,7 @@ if [ $PKGS = 1 ]; then
     [ $UPD = 1 ] && { n=; for p in $LIST; do got "$p" || n="$n $p"; done; LIST=$n; }
     for p in $LIST; do if have "$p"; then OK="$OK $p"; else MISS="$MISS $p"; fi; done
     [ -n "$MISS" ] && warn "No estan en tus repositorios (se omiten):$MISS"
-    [ -n "$OK" ] && say "Instalando paquetes..."
+    [ -n "$OK" ] && { say "Instalando paquetes (pide tu contrasena)..."; auth; }
     # shellcheck disable=SC2086
     if [ -n "$OK" ] && ! inst $OK; then
       warn "Fallo la instalacion en bloque; probando uno por uno"
@@ -258,10 +271,12 @@ if [ $UPD = 1 ]; then
       setsid -f "$CFG/labwc/bin/labwc-shell" >/dev/null 2>&1 </dev/null || true
     fi
   fi
+  [ -d .git ] && git rev-parse HEAD > "$DATA/labwc-ligero/installed" 2>/dev/null || true  # instalacion completa: el update ya no la repite
   say "Actualizado a: $(cat "$CFG/labwc/VERSION" 2>/dev/null)"
   [ -n "${WARNS:-}" ] && printf "\033[1;33mAvisos:\033[0m$WARNS\n" >&3
   exit 0
 fi
+[ -d .git ] && git rev-parse HEAD > "$DATA/labwc-ligero/installed" 2>/dev/null || true  # instalacion completa: el update ya no la repite
 say "Listo."
 [ -n "${WARNS:-}" ] && printf "\033[1;33mAvisos:\033[0m$WARNS\n" >&3
 if [ $DM = 1 ]; then echo "Cierra sesion y elige 'labwc' en la pantalla de inicio." >&3

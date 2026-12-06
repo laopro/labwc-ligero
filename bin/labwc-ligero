@@ -20,7 +20,9 @@ case ${1:-help} in
     command -v git >/dev/null || { echo "Falta git"; exit 1; }
     echo "Version instalada: $(ver)"
     git -C "$R" fetch --depth 1 -q origin
-    if [ "$(git -C "$R" rev-parse HEAD)" = "$(git -C "$R" rev-parse FETCH_HEAD)" ] && [ "${2:-}" != --force ]; then
+    head=$(git -C "$R" rev-parse HEAD)
+    # al dia solo si la ultima version ademas se instalo completa (si se corto, p. ej. por la contrasena, se repite)
+    if [ "$head" = "$(git -C "$R" rev-parse FETCH_HEAD)" ] && [ "$(cat "$DATA/labwc-ligero/installed" 2>/dev/null)" = "$head" ] && [ "${2:-}" != --force ]; then
       echo "Ya tienes la ultima version."; exit 0
     fi
     echo "Cambios nuevos:"; git -C "$R" log --format='  - %s' HEAD..FETCH_HEAD 2>/dev/null | head -20 || true
