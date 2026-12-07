@@ -6,10 +6,16 @@
 #include <signal.h>
 #include <unistd.h>
 
-#define W_NOTE 340
-#define PAD 10
-#define ICON 40
+/* como el aviso de Windows 10: nombre de la app arriba (con x al pasar), icono grande a la izquierda,
+ * titulo en blanco, texto en gris y los botones a lo ancho abajo */
+#define W_NOTE 364
+#define PAD 16
+#define ICON 48
 #define GAP 8
+#define HEAD 34   /* renglon del nombre de la app */
+#define BTN_H 32
+#define X_W 40    /* boton x */
+#define ACT_X -2  /* hover_act: sobre la x */
 #define MAX_SHOWN 5
 #define HISTORY 20
 
@@ -167,67 +173,83 @@ static pixman_image_t *note_icon(Note *n, int px) {
   return icon_get(n->icon, px, NULL);
 }
 static int body_lines(Ctx *c, Note *n, int tw, char **lines) {
-  return n->body && *n->body ? text_wrap(c, F_NORMAL, n->body, tw, lines, 4) : 0;
+  return n->body && *n->body ? text_wrap(c, F_NORMAL, n->body, tw, lines, 3) : 0;
+}
+static const char *app_label(Note *n) {
+  if (n->app && *n->app && strcmp(n->app, "notify-send")) return n->app;
+  return "Notification";
 }
 static int note_height(Ctx *c, Note *n) {
   char *lines[4];
   bool ic = note_icon(n, ICON * c->s) != NULL;
-  int tw = W_NOTE - 2 * PAD - (ic ? ICON + PAD : 0);
+  int tw = W_NOTE - 2 * PAD - (ic ? ICON + 12 : 0);
   int nl = body_lines(c, n, tw, lines);
   for (int i = 0; i < nl; i++) free(lines[i]);
   int lh = font_line(c, F_NORMAL);
-  int h = PAD + lh + nl * lh + (n->value >= 0 ? 12 : 0) + PAD;
-  if (ic) h = MAX(h, ICON + 2 * PAD);
+  int body = lh + nl * lh + (n->value >= 0 ? 12 : 0);
+  if (ic) body = MAX(body, ICON);
+  int h = HEAD + body + PAD;
   int nact = 0;
   for (int i = 0; i < n->nactions; i++) nact += strcmp(n->actions[2 * i], "default") != 0;
-  if (nact) h += 30;
+  if (nact) h += BTN_H + 4;
   return h;
 }
 static void action_rect(Note *n, int k, int nact, int *x, int *w) {
-  int aw = (W_NOTE - 2 * PAD - (nact - 1) * 6) / nact;
-  *x = PAD + k * (aw + 6);
+  int aw = (W_NOTE - 2 * PAD - (nact - 1) * 4) / nact;
+  *x = PAD + k * (aw + 4);
   *w = aw;
 }
 static void paint_note(Ctx *c, Note *n, int y, int w, int idx) {
-  fill_round(c, 0, y, w, n->h, 0, C_BORDER);
-  fill_round(c, 1, y + 1, w - 2, n->h - 2, 0, idx == hover_note && hover_act < 0 ? 0xff2b2b2b : C_BG);
+  bool over = idx == hover_note;
+  fill(c, 0, y, w, n->h, C_BORDER);
+  fill(c, 1, y + 1, w - 2, n->h - 2, over && hover_act == -1 ? 0xff2b2b2b : C_BG);
+  int lh = font_line(c, F_NORMAL);
+  text_draw(c, F_NORMAL, PAD - 4, y + 6, HEAD - 10, w - PAD - X_W, 0xffc0c0c0, app_label(n));
+  if (over) { /* x de cerrar, solo al pasar el raton (como Windows) */
+    int bx = w - X_W - 2, by = y + 4, bs = HEAD - 8;
+    if (hover_act == ACT_X) fill(c, bx, by, X_W - 4, bs, 0xff3d3d3d);
+    int cx = bx + (X_W - 4) / 2, cy = by + bs / 2;
+    for (int k = -4; k <= 4; k++) { fill(c, cx + k, cy + k, 1, 1, C_FG); fill(c, cx + k, cy - k, 1, 1, C_FG); }
+  }
   pixman_image_t *ic = note_icon(n, ICON * c->s);
-  int tx = PAD;
-  if (ic) { icon_draw(c, ic, PAD, y + PAD, ICON); tx += ICON + PAD; }
-  int tw = w - tx - PAD, lh = font_line(c, F_NORMAL), ty = y + PAD;
-  text_draw(c, F_BOLD, tx, ty, lh, tw, C_FG, n->summary);
+  int tx = PAD, top = y + HEAD;
+  if (ic) { icon_draw(c, ic, PAD, top, ICON); tx += ICON + 12; }
+  int tw = w - tx - PAD, ty = top;
+  text_draw(c, F_BOLD, tx, ty, lh, tw, C_WHITE, n->summary);
   ty += lh;
   char *lines[4];
   int nl = body_lines(c, n, tw, lines);
   for (int i = 0; i < nl; i++) {
-    text_draw(c, F_NORMAL, tx, ty, lh, tw, 0xffd0d0d0, lines[i]);
+    text_draw(c, F_NORMAL, tx, ty, lh, tw, 0xffa6a6a6, lines[i]);
     free(lines[i]);
     ty += lh;
   }
   if (n->value >= 0) {
-    fill(c, tx, ty + 4, tw, 5, 0xff3a3a3a);
-    fill(c, tx, ty + 4, tw * CLAMP(n->value, 0, 100) / 100, 5, C_ACCENT);
+    fill(c, tx, ty + 4, tw, 4, 0xff3a3a3a);
+    fill(c, tx, ty + 4, tw * CLAMP(n->value, 0, 100) / 100, 4, C_ACCENT);
   }
   int nact = 0, k = 0;
   for (int i = 0; i < n->nactions; i++) nact += strcmp(n->actions[2 * i], "default") != 0;
   for (int i = 0; i < n->nactions && nact; i++) {
     if (!strcmp(n->actions[2 * i], "default")) continue;
-    int ax, aw;
+    int ax, aw, ay = y + n->h - PAD - BTN_H;
     action_rect(n, k, nact, &ax, &aw);
-    bool hot = idx == hover_note && hover_act == i;
-    fill(c, ax, y + n->h - PAD - 26, aw, 26, hot ? 0xff4a4a4a : 0xff3a3a3a);
+    bool hot = over && hover_act == i;
+    fill(c, ax, ay, aw, BTN_H, hot ? 0xff575757 : 0xff3c3c3c);
     int tw2 = text_width(c, F_NORMAL, n->actions[2 * i + 1]);
-    text_draw(c, F_NORMAL, ax + MAX(6, (aw - tw2) / 2), y + n->h - PAD - 26, 26, aw - 12, hot ? C_WHITE : C_FG, n->actions[2 * i + 1]);
+    text_draw(c, F_NORMAL, ax + MAX(6, (aw - tw2) / 2), ay, BTN_H, aw - 12, C_WHITE, n->actions[2 * i + 1]);
     k++;
   }
 }
 static void stack_paint(Surf *f, Ctx *c) {
-  int y = 0, i = 0;
+  /* como Windows: el mas nuevo junto a la barra (abajo) y los anteriores suben */
+  int y = S.notif_top ? 0 : f->h, i = 0;
   for (Note *n = notes; n && i < MAX_SHOWN; n = n->next) {
     if (n->osd) continue;
+    if (!S.notif_top) y -= n->h;
     n->y = y;
     paint_note(c, n, y, f->w, i++);
-    y += n->h + GAP;
+    y += S.notif_top ? n->h + GAP : -GAP;
   }
 }
 /* como el de Windows 10: caja angosta arriba a la izquierda, barra vertical, numero y el icono (dibujado aqui,
@@ -335,7 +357,7 @@ static void relayout(void) {
     stack.leave = stack_leave;
     surf_layer(&stack, NULL, ZWLR_LAYER_SHELL_V1_LAYER_TOP, (S.notif_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM) | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT, W_NOTE, h,
                0, "notifications");
-    zwlr_layer_surface_v1_set_margin(stack.ls, 10, 10, 10, 0);
+    zwlr_layer_surface_v1_set_margin(stack.ls, 12, 12, 12, 0);
     wl_surface_commit(stack.s);
   } else if (!h && stack.s) surf_destroy(&stack);
   else if (h && stack.s) { surf_resize(&stack, W_NOTE, h); surf_dirty(&stack); }
@@ -380,14 +402,15 @@ static void hit(int x, int y, int *ni, int *ai) {
     if (n->osd) continue;
     if (y >= n->y && y < n->y + n->h) {
       *ni = k;
+      if (y < n->y + HEAD && x >= W_NOTE - X_W - 2) { *ai = ACT_X; return; }
       int nact = 0, j = 0;
       for (int i = 0; i < n->nactions; i++) nact += strcmp(n->actions[2 * i], "default") != 0;
       for (int i = 0; i < n->nactions && nact; i++) {
         if (!strcmp(n->actions[2 * i], "default")) continue;
         int ax, aw;
         action_rect(n, j++, nact, &ax, &aw);
-        int ay = n->y + n->h - PAD - 26;
-        if (x >= ax && x < ax + aw && y >= ay && y < ay + 26) *ai = i;
+        int ay = n->y + n->h - PAD - BTN_H;
+        if (x >= ax && x < ax + aw && y >= ay && y < ay + BTN_H) *ai = i;
       }
       return;
     }
@@ -408,7 +431,7 @@ static void stack_press(Surf *f, int x, int y, uint32_t button, uint32_t serial)
   hit(x, y, &ni, &ai);
   Note *n = visible_note(ni);
   if (!n) return;
-  if (button == 0x110) {
+  if (button == 0x110 && ai != ACT_X) {
     if (ai >= 0) invoke(n, n->actions[2 * ai]);
     else
       for (int i = 0; i < n->nactions; i++)

@@ -294,6 +294,26 @@ static void start_button(GtkWidget *b) {
   gtk_box_pack_start(GTK_BOX(h), br, FALSE, FALSE, 0);
   row(b, "Start button icon", "A picture (SVG or PNG) or an icon name, like start-here", h);
 }
+/* barritas de RAM, CPU y red: el texto de al lado y el interruptor en el mismo renglon */
+static void on_entry_text(GtkEntry *e, Key *k) {
+  g_key_file_set_string(kf, k->group, k->key, gtk_entry_get_text(e));
+  changed(k->apply);
+}
+static void meter_row(GtkWidget *b, const char *title, const char *k, const char *tk, const char *def) {
+  GtkWidget *h = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12), *t = gtk_entry_new(), *s = gtk_switch_new();
+  char *v = g_key_file_get_string(kf, "bar", tk, NULL); /* vacio = solo la barrita */
+  gtk_entry_set_text(GTK_ENTRY(t), v ? v : def);
+  g_free(v);
+  gtk_entry_set_placeholder_text(GTK_ENTRY(t), "No text");
+  gtk_entry_set_width_chars(GTK_ENTRY(t), 10);
+  g_signal_connect(t, "changed", G_CALLBACK(on_entry_text), key("bar", tk, FALSE));
+  gtk_switch_set_active(GTK_SWITCH(s), bget("bar", k, FALSE));
+  gtk_widget_set_valign(s, GTK_ALIGN_CENTER);
+  g_signal_connect(s, "notify::active", G_CALLBACK(on_switch), key("bar", k, FALSE));
+  gtk_box_pack_start(GTK_BOX(h), t, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(h), s, FALSE, FALSE, 0);
+  row(b, title, "Text next to the bar", h);
+}
 static void wallpaper_dialog(void) { picture_dialog("wallpaper"); }
 static void wallpaper(GtkButton *b, gpointer u) { wallpaper_dialog(); }
 static void on_dim(GtkRange *r, gpointer u) {
@@ -1133,6 +1153,10 @@ int main(int argc, char **argv) {
   sw(b, "Keyboard language", "Only when you use more than one", "bar", "show_layout", TRUE, FALSE);
   sw(b, "Power", NULL, "bar", "show_power", TRUE, FALSE);
   sw(b, "Show desktop", "The small button at the far end", "bar", "show_desktop_button", TRUE, FALSE);
+  section(b, "System monitor");
+  meter_row(b, "Memory (RAM)", "meter_ram", "meter_ram_text", "RAM");
+  meter_row(b, "Processor (CPU)", "meter_cpu", "meter_cpu_text", "CPU");
+  meter_row(b, "Network use", "meter_net", "meter_net_text", "NET");
 
   /* Teclado y raton */
   b = page(st, "Keyboard & mouse", "Keyboard & mouse");

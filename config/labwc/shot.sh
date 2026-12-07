@@ -14,7 +14,7 @@ if [ "$1" = area ]; then
 elif [ "$1" != done ]; then grim "$f" || exit 1; fi
 wl-copy -t image/png < "$f"
 # la notificacion permite editar (swappy) o abrir la carpeta, como el aviso de Windows
-a=$(notify-send -i "$f" -t 6000 -A edit=Edit -A folder="Open folder" "Screenshot copied to clipboard" "Saved to Pictures/Screenshots")
+a=$(notify-send -a "Snip & Sketch" -i "$f" -t 6000 -A edit=Edit -A folder="Open folder" "Screenshot copied to clipboard" "Saved to Pictures/Screenshots")
 case $a in
   edit) command -v swappy >/dev/null && swappy -f "$f" -o "$f" ;;
   folder) "${0%/*}/files" "$d" ;;

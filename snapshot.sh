@@ -22,13 +22,21 @@ cp "$CFG"/labwc/src/*.c "$CFG"/labwc/src/*.h "$CFG"/labwc/src/Makefile src/
 rm -f src/wlr-*.[ch] src/viewporter.[ch] src/xdg-shell.[ch] src/ext-*.[ch] src/cursor-shape.[ch] src/tablet.[ch]   # se generan al compilar
 cp -r "$CFG/labwc/src/protocol" "$CFG/labwc/src/vendor" src/
 cp "$CFG/labwc/50-udisks-mount.rules" system/ 2>/dev/null || true
-# fondo: si es una imagen, se lleva la imagen
-w=$(cat "$CFG/labwc/wallpaper" 2>/dev/null || echo '#24344d')
-case $w in
-  '#'*) printf '%s' "$w" > config/labwc/wallpaper ;;
-  *) if [ -f "$w" ]; then cp "$w" "extras/wallpaper.${w##*.}"; printf '@WALLPAPER@' > config/labwc/wallpaper
-     else printf '#24344d' > config/labwc/wallpaper; fi ;;
-esac
+# ---------- valores de fabrica: lo tuyo (fondo, teclado, raton, color, pantallas) no se publica ----------
+# Los programas y atajos si salen de tu escritorio; esto se reemplaza por lo de un Windows 10 recien instalado.
+printf '#24344d' > config/labwc/wallpaper   # color liso (tu imagen se queda solo en tu compu)
+E=config/labwc/environment
+sed -i -e 's/^XKB_DEFAULT_LAYOUT=.*/XKB_DEFAULT_LAYOUT=us/' -e 's/^XKB_DEFAULT_VARIANT=.*/XKB_DEFAULT_VARIANT=/' \
+       -e 's/^XKB_DEFAULT_OPTIONS=.*/XKB_DEFAULT_OPTIONS=/' -e 's/^XCURSOR_SIZE=.*/XCURSOR_SIZE=24/' "$E"
+# touchpad y raton como los deja Settings sin tocar (apply los rehace con los ajustes de cada quien)
+sed -i '/<libinput>/,/<\/libinput>/c\
+  <libinput>\
+    <device category="touchpad"><tap>yes</tap><naturalScroll>yes</naturalScroll><pointerSpeed>0</pointerSpeed><disableWhileTyping>no</disableWhileTyping><scrollFactor>1.0</scrollFactor></device>\
+    <device category="non-touch"><accelProfile>flat</accelProfile><pointerSpeed>0</pointerSpeed></device>\
+    <device category="default"><pointerSpeed>0</pointerSpeed><disableWhileTyping>no</disableWhileTyping></device>\
+  </libinput>' config/labwc/rc.xml
+sed -i 's/border\.color: #[0-9a-fA-F]\{6\}/border.color: #0078d4/' config/labwc/themerc-override   # azul de Windows
+sed -i '/^x-scheme-handler\//d; /^text\/html=/d' config/labwc-mimeapps.list   # el navegador lo elige cada quien
 # cursor y tema de iconos que no vienen en los repositorios
 cur=$(sed -n 's/^XCURSOR_THEME=//p' "$CFG/labwc/environment")
 for d in "$HOME/.icons" "${XDG_DATA_HOME:-$HOME/.local/share}/icons"; do

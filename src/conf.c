@@ -68,6 +68,15 @@ void settings_load(void) {
   S.show_desk = flag("bar", "show_desktop_button", true);
   const char *st = get("bar", "start_text"); /* vacio = sin texto; sin la clave = "Start" */
   snprintf(S.start_text, sizeof S.start_text, "%s", st ? st : "Start");
+  static const char *const MK[] = {"ram", "cpu", "net"}, *const MD[] = {"RAM", "CPU", "NET"};
+  for (int i = 0; i < 3; i++) {
+    char k[32];
+    snprintf(k, sizeof k, "meter_%s", MK[i]);
+    S.meter[i] = flag("bar", k, false);
+    snprintf(k, sizeof k, "meter_%s_text", MK[i]);
+    const char *v = get("bar", k); /* vacio = solo la barrita */
+    snprintf(S.meter_text[i], sizeof S.meter_text[i], "%s", v ? v : MD[i]);
+  }
   S.desk_icons = flag("desktop", "show_icons", true);
   S.desk_trash = flag("desktop", "show_recycle_bin", true);
   st = get("bar", "start_icon");
@@ -101,6 +110,7 @@ void settings_load(void) {
   if (old.desk_icons != S.desk_icons || old.desk_trash != S.desk_trash) desk_reload();
   else if (old.font_px != S.font_px || old.accent != S.accent || strcmp(old.icon_theme, S.icon_theme)) desk_redraw();
   if (old.lock_min != S.lock_min || old.suspend_min != S.suspend_min || old.dim_idle != S.dim_idle) idle_reload();
+  if (memcmp(old.meter, S.meter, sizeof S.meter)) bar_meters_changed();
   if (old.notif_top != S.notif_top || old.accent != S.accent || old.font_px != S.font_px) notify_settings_changed();
   bar_dirty_all();
 }

@@ -97,9 +97,9 @@
     </context>
   </mouse>
   <libinput>
-    <device category="touchpad"><tap>yes</tap><naturalScroll>yes</naturalScroll><pointerSpeed>0.13</pointerSpeed><disableWhileTyping>no</disableWhileTyping><scrollFactor>1.0</scrollFactor></device>
-    <device category="non-touch"><accelProfile>flat</accelProfile><pointerSpeed>0.13</pointerSpeed></device>
-    <device category="default"><pointerSpeed>0.13</pointerSpeed><disableWhileTyping>no</disableWhileTyping></device>
+    <device category="touchpad"><tap>yes</tap><naturalScroll>yes</naturalScroll><pointerSpeed>0</pointerSpeed><disableWhileTyping>no</disableWhileTyping><scrollFactor>1.0</scrollFactor></device>
+    <device category="non-touch"><accelProfile>flat</accelProfile><pointerSpeed>0</pointerSpeed></device>
+    <device category="default"><pointerSpeed>0</pointerSpeed><disableWhileTyping>no</disableWhileTyping></device>
   </libinput>
   <windowSwitcher>
     <osd show="yes" style="thumbnail" output="focused" thumbnailLabelFormat="%n" />

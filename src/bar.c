@@ -9,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { K_NONE, K_START, K_TASK, K_PIN, K_TRAY, K_DRIVES, K_NET, K_BT, K_VOL, K_LAYOUT, K_BAT, K_CLOCK, K_POWER, K_NOTIF, K_DESK };
+enum { K_NONE, K_START, K_TASK, K_PIN, K_METER, K_TRAY, K_DRIVES, K_NET, K_BT, K_VOL, K_LAYOUT, K_BAT, K_CLOCK, K_POWER, K_NOTIF, K_DESK };
 typedef struct { int x, w, kind, idx; } Hit;
 typedef struct { Hit hit[96]; int n, hk, hi; } BarData;
 
@@ -925,8 +925,99 @@ void tasks_init(void) {
   watch_netlink(NETLINK_ROUTE, RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE, NULL);
   watch_netlink(NETLINK_KOBJECT_UEVENT, 1, (void *)1);
   tpins_load();
+  bar_meters_changed();
 }
 
+
+/* ---------- barritas de RAM, CPU y red: se leen cada 2 s de /proc solo si alguna esta encendida ---------- */
+static int meter_v[3]; /* 0..100 */
+static char meter_tip[3][64]; /* el valor exacto, para el globo al pasar el raton */
+static void tip_update(void);
+static void tip_hide(void);
+static sd_event_source *meter_t;
+static unsigned long long cpu_busy, cpu_all, net_bytes;
+static uint64_t net_ms;
+static unsigned long long read_ull(const char *s, const char *key) {
+  const char *p = strstr(s, key);
+  return p ? strtoull(p + strlen(key), NULL, 10) : 0;
+}
+/* los archivos de /proc quedan abiertos mientras haya barritas: cada lectura es un solo pread */
+static int meter_fd[3] = {-1, -1, -1};
+static const char *const METER_FILE[3] = {"/proc/meminfo", "/proc/stat", "/proc/net/dev"};
+static int meter_read(int i, char *buf, size_t cap) {
+  if (meter_fd[i] < 0) meter_fd[i] = open(METER_FILE[i], O_RDONLY | O_CLOEXEC);
+  ssize_t n = meter_fd[i] < 0 ? -1 : pread(meter_fd[i], buf, cap - 1, 0);
+  if (n < 0) return 0;
+  buf[n] = 0;
+  return 1;
+}
+static void meter_sample(void) {
+  char buf[8192];
+  int v[3] = {0};
+  if (S.meter[0] && meter_read(0, buf, sizeof buf)) {
+    unsigned long long tot = read_ull(buf, "MemTotal:"), av = read_ull(buf, "MemAvailable:");
+    v[0] = tot ? (int)((tot - MIN(av, tot)) * 100 / tot) : 0;
+    snprintf(meter_tip[0], sizeof meter_tip[0], "Memory: %.1f GB of %.1f GB (%d%%)", (tot - MIN(av, tot)) / 1048576.0, tot / 1048576.0, v[0]);
+  }
+  if (S.meter[1] && meter_read(1, buf, 512)) { /* solo hace falta el primer renglon */
+    unsigned long long a[8] = {0};
+    if (sscanf(buf, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7]) == 8) {
+      unsigned long long all = 0, idle = a[3] + a[4];
+      for (int i = 0; i < 8; i++) all += a[i];
+      unsigned long long busy = all - idle;
+      if (cpu_all && all > cpu_all) v[1] = (int)((busy - cpu_busy) * 100 / (all - cpu_all));
+      snprintf(meter_tip[1], sizeof meter_tip[1], "Processor: %d%%", v[1]);
+      cpu_busy = busy; cpu_all = all;
+    }
+  }
+  if (S.meter[2] && meter_read(2, buf, sizeof buf)) {
+    unsigned long long sum = 0, srx = 0;
+    static unsigned long long last_rx;
+    for (char *ln = buf, *nx; ln && *ln; ln = nx) {
+      nx = strchr(ln, '\n');
+      if (nx) *nx++ = 0;
+      char *c = strchr(ln, ':'), *nm = ln;
+      if (!c) continue;
+      while (*nm == ' ') nm++;
+      if (!strncmp(nm, "lo:", 3)) continue;
+      unsigned long long rx = 0, tx = 0, x;
+      if (sscanf(c + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu", &rx, &x, &x, &x, &x, &x, &x, &x, &tx) == 9) { sum += rx + tx; srx += rx; }
+    }
+    uint64_t now = mono_ms();
+    if (net_ms && now > net_ms && sum >= net_bytes) { /* escala logaritmica: 1 KB/s apenas se ve, 12 MB/s llena */
+      double kbs = (double)(sum - net_bytes) / (now - net_ms);
+      v[2] = CLAMP((int)(log10(1 + kbs) / log10(1 + 12500.0) * 100), 0, 100);
+      double down = srx >= last_rx ? (double)(srx - last_rx) / (now - net_ms) : 0, up = MAX(0, kbs - down); /* KB/s */
+      char a[24], b2[24];
+      snprintf(a, sizeof a, down >= 1000 ? "%.1f MB/s" : "%.0f KB/s", down >= 1000 ? down / 1000 : down);
+      snprintf(b2, sizeof b2, up >= 1000 ? "%.1f MB/s" : "%.0f KB/s", up >= 1000 ? up / 1000 : up);
+      snprintf(meter_tip[2], sizeof meter_tip[2], "Network: down %s, up %s", a, b2);
+    }
+    last_rx = srx;
+    net_bytes = sum; net_ms = now;
+  }
+  bool dirty = false;
+  for (int i = 0; i < 3; i++) {
+    if (abs(v[i] - meter_v[i]) >= 3 || (!v[i]) != (!meter_v[i])) { meter_v[i] = v[i]; dirty = true; } /* cambios de 1-2 % no se notan */
+  }
+  if (dirty) bar_dirty_all();
+  tip_update();
+}
+static int meter_fire(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  meter_t = NULL;
+  if (!S.meter[0] && !S.meter[1] && !S.meter[2]) return 0;
+  meter_sample();
+  meter_t = timer_after(2000, meter_fire, NULL);
+  return 0;
+}
+void bar_meters_changed(void) {
+  bool on = S.meter[0] || S.meter[1] || S.meter[2];
+  if (on && !meter_t) { cpu_all = 0; net_ms = 0; meter_sample(); meter_t = timer_after(2000, meter_fire, NULL); }
+  else if (!on && meter_t) { sd_event_source_disable_unref(meter_t); meter_t = NULL; tip_hide(); }
+  for (int i = 0; i < 3; i++) if (!S.meter[i] && meter_fd[i] >= 0) { close(meter_fd[i]); meter_fd[i] = -1; }
+  bar_dirty_all();
+}
 
 /* ---------- dibujo de la barra ---------- */
 static void hit_add(BarData *b, int x, int w, int kind, int idx) {
@@ -984,6 +1075,67 @@ static int notif_mod(Ctx *c, BarData *b, int right) {
   hit_add(b, x, w, K_NOTIF, 0);
   return x - 4;
 }
+/* globo con el valor exacto (como los de Windows): sale tras medio segundo sobre la barrita, sin tomar el raton */
+static struct { Surf s; int i, x; Output *out; sd_event_source *t; } tip = {.i = -1};
+static void tip_paint(Surf *f, Ctx *c) {
+  fill(c, 0, 0, f->w, f->h, C_BORDER);
+  fill(c, 1, 1, f->w - 2, f->h - 2, C_BG);
+  if (tip.i >= 0) text_draw(c, F_NORMAL, 8, 0, f->h, 0, C_FG, meter_tip[tip.i]);
+}
+static void tip_hide(void) {
+  if (tip.t) { sd_event_source_disable_unref(tip.t); tip.t = NULL; }
+  if (tip.s.s) surf_destroy(&tip.s);
+  tip.i = -1;
+}
+static void tip_update(void) {
+  if (tip.i < 0 || !tip.s.s) return;
+  Ctx t = {NULL, tip.s.scale ? tip.s.scale : 1};
+  int w = text_width(&t, F_NORMAL, meter_tip[tip.i]) + 16;
+  if (w != tip.s.w) surf_resize(&tip.s, w, tip.s.h);
+  surf_dirty(&tip.s);
+}
+static int tip_fire(sd_event_source *src, uint64_t now, void *u) {
+  sd_event_source_unref(src);
+  tip.t = NULL;
+  if (tip.i < 0 || !meter_tip[tip.i][0] || !tip.out) return 0;
+  Ctx t = {NULL, 1};
+  int w = text_width(&t, F_NORMAL, meter_tip[tip.i]) + 16, h = 28;
+  surf_init(&tip.s);
+  tip.s.paint = tip_paint;
+  surf_layer(&tip.s, tip.out, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+             (S.bar_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM) | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, w, h, 0, "tooltip");
+  int x = MAX(0, tip.x - w / 2);
+  zwlr_layer_surface_v1_set_margin(tip.s.ls, 6, 0, 6, x); /* encima de la barra: el espacio de la barra ya se descuenta */
+  struct wl_region *none = wl_compositor_create_region(G.comp);
+  wl_surface_set_input_region(tip.s.s, none);
+  wl_region_destroy(none);
+  wl_surface_commit(tip.s.s);
+  return 0;
+}
+static void tip_hover(Surf *bar, int i, int cx) {
+  if (i == tip.i) return;
+  tip_hide();
+  if (i < 0) return;
+  tip.i = i; tip.x = cx; tip.out = bar->out;
+  tip.t = timer_after(500, tip_fire, NULL);
+}
+
+/* barrita vertical con su texto a la derecha; clic: administrador de tareas */
+static int meters_mod(Ctx *c, BarData *b, int right) {
+  for (int i = 2; i >= 0; i--) {
+    if (!S.meter[i]) continue;
+    const char *t = S.meter_text[i];
+    int tw = *t ? text_width(c, F_NORMAL, t) + 5 : 0, w = 6 + tw + 12, x = right - w;
+    if (hot(b, K_METER, i)) fill(c, x, 0, w, BAR_H, C_HOVER);
+    int bh = BAR_H - 16, by = 8, fh = bh * meter_v[i] / 100;
+    fill(c, x + 6, by, 6, bh, 0xff3a3a3a);
+    fill(c, x + 6, by + bh - fh, 6, fh, meter_v[i] >= 90 ? C_RED : C_ACCENT_HI);
+    if (*t) text_draw(c, F_NORMAL, x + 6 + 6 + 5, 0, BAR_H, 0, C_FG, t);
+    hit_add(b, x, w, K_METER, i);
+    right = x;
+  }
+  return right - 4;
+}
 static int icon_mod(Ctx *c, BarData *b, int right, int pad, const char *icon, int kind, bool line) {
   int w = 16 + 2 * pad, x = right - w;
   if (hot(b, kind, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
@@ -1014,6 +1166,7 @@ static void bar_paint(Surf *f, Ctx *c) {
   r = text_mod(c, b, r, 9, vol_s, K_VOL, 0);
   if (S.show_bt) r = text_mod(c, b, r, 9, "BT", K_BT, 0);
   r = text_mod(c, b, r, 9, net_s, K_NET, 0);
+  r = meters_mod(c, b, r); /* a la izquierda del Wi-Fi */
   if (mount_count()) r = icon_mod(c, b, r, 10, "drive-removable-media-symbolic", K_DRIVES, false);
   int nt = tray_count();
   if (nt) {
@@ -1147,11 +1300,12 @@ static void bar_motion(Surf *f, int x, int y) {
   }
   Hit *h = hit_at(b, x);
   int k = h ? h->kind : K_NONE, i = h ? h->idx : 0;
-  if (k != b->hk || i != b->hi) { b->hk = k; b->hi = i; surf_dirty(f); }
+  if (k != b->hk || i != b->hi) { b->hk = k; b->hi = i; surf_dirty(f); tip_hover(f, k == K_METER ? i : -1, h ? h->x + h->w / 2 : 0); }
 }
 static void bar_leave(Surf *f) {
   BarData *b = f->data;
   if (b->hk) { b->hk = K_NONE; surf_dirty(f); }
+  tip_hide();
 }
 static Win *win_at(int idx) {
   Win *w;
@@ -1165,6 +1319,7 @@ static Win *win_at(int idx) {
 static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
   BarData *b = f->data;
   Hit *h = hit_at(b, x);
+  tip_hide();
   if (!h) { if (button == BTN_RIGHT) empty_menu(f, x); return; }
   bool left = button == BTN_LEFT;
   switch (h->kind) {
@@ -1191,6 +1346,7 @@ static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
   case K_POWER: if (left) panel("power"); break;
   case K_NOTIF: if (left) pane_toggle(PANE_NOTIF, f, h->x, h->w); break;
   case K_CLOCK: if (left) pane_toggle(PANE_CAL, f, h->x, h->w); break;
+  case K_METER: if (left) spawn_sh("foot -e btop"); break;
   case K_DESK: if (left) show_desktop(); break;
   }
 }
@@ -1236,6 +1392,7 @@ void bars_rebuild(void) {
   wl_list_for_each(o, &G.outputs, link) if (o->bar.s) { bar_destroy(o); bar_create(o); }
 }
 void bar_destroy(Output *o) {
+  if (tip.out == o) tip_hide();
   if (M.open && M.top.surf.out == o) menu_close();
   surf_destroy(&o->bar);
   free(o->bar.data);

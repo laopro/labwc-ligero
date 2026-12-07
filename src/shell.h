@@ -63,6 +63,8 @@ struct Settings {
   bool menu_frequent;
   char icon_theme[64];
   char start_text[64], start_icon[256]; /* boton de Inicio */
+  bool meter[3];          /* barritas de RAM, CPU y red junto al Wi-Fi (apagadas de fabrica) */
+  char meter_text[3][32]; /* su texto al lado */
   bool desk_icons, desk_trash;          /* iconos del escritorio y Papelera */
 };
 extern struct Settings S;
@@ -224,6 +226,7 @@ void bar_set_layer(void);
 void bar_dnd_motion(Surf *bar, int x, int y); /* arrastre de archivos sobre la barra */
 void bar_dnd_end(void);
 void bar_key(const char *what);
+void bar_meters_changed(void);
 bool taskbar_pinned(const char *desktop_id); /* "firefox.desktop" */
 void taskbar_pin(const char *desktop_id, bool on);
 bool menu_is_open(void);
