@@ -1,0 +1,26 @@
+#!/bin/sh
+# Juegos de Wine/Proton (XWayland): al cambiar de ventana y volver, el teclado deja de funcionar
+# (fallo de WM_TAKE_FOCUS con labwc). Arreglo de Wine: UseTakeFocus=N en cada prefijo.
+# Corre una vez al iniciar sesion, no se queda en memoria. Solo toca prefijos sin el ajuste.
+pgrep -x wineserver >/dev/null && exit 0   # con Wine abierto el registro se sobrescribe al salir
+H=$HOME
+roots="$H/.wine $H/Games $H/Faugus $H/.local/share/bottles/bottles $H/.var/app/com.usebottles.bottles/data/bottles/bottles"
+# bibliotecas de Steam (incluidas las de otros discos) -> steamapps/compatdata
+for v in "$H/.local/share/Steam/steamapps/libraryfolders.vdf" "$H/.steam/steam/steamapps/libraryfolders.vdf" \
+         "$H/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/libraryfolders.vdf"; do
+  [ -f "$v" ] && roots="$roots $(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"/\1\/steamapps\/compatdata/p' "$v" | tr '\n' ' ')"
+  roots="$roots ${v%/libraryfolders.vdf}/compatdata"
+done
+now=$(date +%s)
+for r in $roots; do [ -d "$r" ] && find "$r" -maxdepth 4 -name user.reg 2>/dev/null; done | sort -u |
+while IFS= read -r f; do
+  grep -q '"UseTakeFocus"' "$f" && continue
+  if grep -q '^\[Software\\\\Wine\\\\X11 Driver\]' "$f"; then
+    awk '{print} /^\[Software\\\\Wine\\\\X11 Driver\]/{s=1; next} s&&!/^#/{print "\"UseTakeFocus\"=\"N\""; s=0}' "$f" > "$f.lw" &&
+      # si la seccion es la ultima linea con #time, el awk de arriba no inserta: caso cubierto aqui
+      { grep -q '"UseTakeFocus"' "$f.lw" || echo '"UseTakeFocus"="N"' >> "$f.lw"; } && cat "$f.lw" > "$f"
+    rm -f "$f.lw"
+  else
+    printf '\n[Software\\\\Wine\\\\X11 Driver] %s\n"UseTakeFocus"="N"\n' "$now" >> "$f"
+  fi
+done

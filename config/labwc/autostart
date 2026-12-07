@@ -9,3 +9,5 @@ command -v cliphist >/dev/null && grep -qs "^keep_after_restart=false" "$HOME/.c
 "$HOME/.config/labwc/bin/labwc-shell" >/dev/null 2>&1 &
 # si el portal quedo vivo de una sesion anterior, no ofrece captura de pantalla (OBS, compartir): reiniciarlo
 (dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP; systemctl --user try-restart xdg-desktop-portal.service) >/dev/null 2>&1 &
+# juegos de Wine/Proton: que el teclado vuelva al regresar a la ventana (UseTakeFocus=N en cada prefijo)
+nice -n 19 "$HOME/.config/labwc/wine-foco" >/dev/null 2>&1 &
