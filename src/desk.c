@@ -31,6 +31,7 @@ typedef struct Item {
   int x, y;     /* posicion actual en px (cambia al arrastrar) */
   int sx, sy;   /* donde estaba al empezar a arrastrar */
   bool mv;      /* se esta arrastrando (con los demas seleccionados) */
+  bool tmp;     /* lugar prestado: su lugar guardado no cabe ahora (pantalla mas chica); no se guarda encima */
 } Item;
 
 static struct {
@@ -86,11 +87,12 @@ static void db_save(void) {
   s[0] = 0;
   for (int i = 0; i < D.n; i++) {
     Item *t = D.it[i];
-    if (t->col < 0) continue;
     const char *nm = t->file ? t->file : "::trash";
+    int c = t->col, r = t->row;
+    if (t->tmp || c < 0) { if (!db_get(nm, &c, &r)) continue; } /* sin lugar o prestado: se conserva el guardado */
     size_t need = len + strlen(nm) + 32;
     if (need > cap) s = realloc(s, cap = need * 2);
-    len += sprintf(s + len, "%d %d %s\n", t->col, t->row, nm);
+    len += sprintf(s + len, "%d %d %s\n", c, r, nm);
   }
   free(D.db);
   D.db = s;
@@ -282,18 +284,20 @@ static void layout(void) {
   D.cols = MAX(1, (o->wall.w - GX) / CW);
   D.rows = MAX(1, (o->wall.h - BAR_H - GY) / CH);
   bool changed = false;
-  for (int i = 0; i < D.n; i++) { /* lo que ya tenia lugar (o lo tenia guardado) se queda donde estaba */
+  for (int i = 0; i < D.n; i++) { /* su lugar guardado si cabe; los prestados vuelven a intentarlo */
     Item *t = D.it[i];
-    if (t->col < 0 && !db_get(t->file ? t->file : "::trash", &t->col, &t->row)) t->col = -1;
-    if (t->col >= D.cols || t->row >= D.rows || t->row < 0) t->col = -1;
+    int c, r;
+    bool saved = db_get(t->file ? t->file : "::trash", &c, &r);
+    if (t->col < 0 || t->tmp) { if (saved) { t->col = c; t->row = r; t->tmp = false; } else t->col = -1; }
+    if (t->col >= D.cols || t->row >= D.rows || t->row < 0) { t->col = -1; t->tmp = saved; }
     for (int j = 0; j < i && t->col >= 0; j++) if (D.it[j]->col == t->col && D.it[j]->row == t->row) t->col = -1; /* dos en la misma celda */
   }
-  for (int i = 0; i < D.n; i++) { /* lo nuevo: primer hueco libre, por columnas como Windows */
+  for (int i = 0; i < D.n; i++) { /* lo nuevo (y lo que no cabe): primer hueco libre, por columnas como Windows */
     Item *t = D.it[i];
     if (t->col >= 0) continue;
     for (int c = 0; c < D.cols && t->col < 0; c++)
       for (int r = 0; r < D.rows && t->col < 0; r++)
-        if (!item_at(c, r, t)) { t->col = c; t->row = r; changed = true; }
+        if (!item_at(c, r, t)) { t->col = c; t->row = r; changed |= !t->tmp; }
   }
   for (int i = 0; i < D.n; i++) if (D.it[i]->col >= 0) item_show(D.it[i]); else item_hide(D.it[i]);
   if (changed) db_save();
@@ -454,7 +458,7 @@ static void drop(Item *t) {
     nearest_free(x, xc, xr);
     if (x->col < 0) { x->col = sc[i]; x->row = sr[i]; } /* sin lugar: se queda donde estaba */
   }
-  for (int i = 0; i < D.n; i++) if (D.it[i]->mv) { D.it[i]->mv = false; item_show(D.it[i]); }
+  for (int i = 0; i < D.n; i++) if (D.it[i]->mv) { D.it[i]->mv = false; D.it[i]->tmp = false; item_show(D.it[i]); }
   db_save();
 }
 
@@ -567,7 +571,7 @@ static void rename_commit(void) {
       char *np = path_join(D.dir, start);
       if (!access(np, F_OK)) notify_local("dialog-error", "Couldn't rename", "There's already a file with that name");
       else if (rename(p, np) < 0) notify_local("dialog-error", "Couldn't rename", t->label);
-      else { free(t->file); t->file = strdup(start); free(t->label); t->label = strdup(start); db_save(); } /* conserva su lugar */
+      else { free(t->file); t->file = strdup(start); free(t->label); t->label = strdup(start); t->tmp = false; db_save(); } /* conserva su lugar */
       free(np);
     }
     free(p);
