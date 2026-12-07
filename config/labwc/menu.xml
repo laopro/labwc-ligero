@@ -1,6 +1,12 @@
 <?xml version="1.0"?>
 <openbox_menu>
 <menu id="root-menu" label="">
+  <menu id="desk-sort" label="Sort by">
+    <item label="Name"><action name="Execute" command="@CFG@/panel desk sort-name"/></item>
+    <item label="Size"><action name="Execute" command="@CFG@/panel desk sort-size"/></item>
+    <item label="Item type"><action name="Execute" command="@CFG@/panel desk sort-type"/></item>
+    <item label="Date modified"><action name="Execute" command="@CFG@/panel desk sort-date"/></item>
+  </menu>
   <menu id="desk-new" label="New">
     <item label="Folder"><action name="Execute" command="@CFG@/panel desk new-folder"/></item>
     <item label="Text Document"><action name="Execute" command="@CFG@/panel desk new-text"/></item>

@@ -31,6 +31,7 @@ typedef struct Item {
   int x, y;     /* posicion actual en px (cambia al arrastrar) */
   int sx, sy;   /* donde estaba al empezar a arrastrar */
   bool mv;      /* se esta arrastrando (con los demas seleccionados) */
+  long long sk; /* al ordenar: su tamano o fecha */
   bool tmp;     /* lugar prestado: su lugar guardado no cabe ahora (pantalla mas chica); no se guarda encima */
 } Item;
 
@@ -873,7 +874,50 @@ bool desk_key(uint32_t sym, const char *u) {
 
 /* ---------- desde fuera ---------- */
 /* menu del escritorio de labwc: "panel desk new-folder" / "panel desk new-text" */
+/* Ordenar por (clic derecho > Sort by): se reacomodan por columnas desde la esquina, la Papelera primero */
+static int sort_by;
+static const char *item_ext(const Item *t) {
+  const char *d = t->file ? strrchr(t->file, '.') : NULL;
+  return d && d != t->file ? d + 1 : "";
+}
+static int cmp_sort(const void *a, const void *b) {
+  Item *x = *(Item *const *)a, *y = *(Item *const *)b;
+  if (!x->file != !y->file) return x->file ? 1 : -1;
+  if (x->dir != y->dir) return x->dir ? -1 : 1; /* carpetas antes, como Windows */
+  int r = 0;
+  if (sort_by == 1) { long long u = x->sk, v = y->sk; r = (u > v) - (u < v); }
+  else if (sort_by == 2) r = strcasecmp(item_ext(x), item_ext(y));
+  else if (sort_by == 3) { long long u = x->sk, v = y->sk; r = (v > u) - (v < u); } /* lo mas nuevo primero */
+  return r ? r : strcasecmp(x->label ? x->label : "", y->label ? y->label : "");
+}
+static void desk_sort(int by) {
+  if (!D.out || !D.n) return;
+  sort_by = by;
+  for (int i = 0; i < D.n && (by == 1 || by == 3); i++) { /* un stat por archivo, no en cada comparacion */
+    char *p = item_path(D.it[i]);
+    struct stat st;
+    D.it[i]->sk = p && !stat(p, &st) ? (by == 1 ? (long long)st.st_size : (long long)st.st_mtime) : 0;
+    free(p);
+  }
+  Item **v = malloc(D.n * sizeof *v);
+  memcpy(v, D.it, D.n * sizeof *v);
+  qsort(v, D.n, sizeof *v, cmp_sort);
+  for (int i = 0; i < D.n; i++) { /* los que no caben: layout les busca hueco */
+    v[i]->tmp = false;
+    v[i]->col = i / D.rows < D.cols ? i / D.rows : -1;
+    v[i]->row = i % D.rows;
+  }
+  free(v);
+  free(D.db); D.db = NULL; /* el orden nuevo reemplaza los lugares guardados */
+  db_save();
+  layout();
+}
 void desk_command(const char *what) {
+  if (!strncmp(what, "sort-", 5)) {
+    static const char *const by[] = {"name", "size", "type", "date"};
+    for (int i = 0; i < 4; i++) if (!strcmp(what + 5, by[i])) desk_sort(i);
+    return;
+  }
   bool folder = !strcmp(what, "new-folder");
   if (!folder && strcmp(what, "new-text")) return;
   char name[96], *p = NULL;

@@ -9,7 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { K_NONE, K_START, K_TASK, K_TRAY, K_DRIVES, K_NET, K_BT, K_VOL, K_LAYOUT, K_BAT, K_CLOCK, K_POWER, K_NOTIF, K_DESK };
+enum { K_NONE, K_START, K_TASK, K_PIN, K_TRAY, K_DRIVES, K_NET, K_BT, K_VOL, K_LAYOUT, K_BAT, K_CLOCK, K_POWER, K_NOTIF, K_DESK };
 typedef struct { int x, w, kind, idx; } Hit;
 typedef struct { Hit hit[96]; int n, hk, hi; } BarData;
 
@@ -26,6 +26,7 @@ typedef struct Win {
   struct wl_list link;
   struct zwlr_foreign_toplevel_handle_v1 *h;
   char *title, *app_id, *icon;
+  char *desk; /* su archivo .desktop ("firefox.desktop"), para los anclados */
   bool max, min, active, full;
   int hidden; /* mostrar escritorio: 1 estaba visible, 2 ademas activa */
   bool ontop;  /* puesta "siempre encima" desde la barra (labwc no lo informa) */
@@ -42,6 +43,83 @@ static struct { Win *w; sd_event_source *t; } spring;
 static Win *spring_last; /* la ultima que se abrio: volver a otra (incluida la de origen) si funciona */
 static uint64_t spring_last_ms;
 static void spring_stop(void);
+
+/* ---------- apps ancladas a la barra (como Windows 10): ~/.config/labwc/taskbar-pins, un .desktop por linea ---------- */
+typedef struct { char *id, *icon, *name; } TPin;
+static TPin *tpins;
+static int ntpins;
+static char *pin_path(void) { return path_join(G.cfg, "taskbar-pins"); }
+static char *tpin_key(const char *id) { /* "firefox.desktop" -> "firefox" para desktop_lookup */
+  size_t n = strlen(id);
+  return n > 8 && !strcmp(id + n - 8, ".desktop") ? strndup(id, n - 8) : strdup(id);
+}
+static void tpin_add(const char *id) {
+  char *k = tpin_key(id), *icon = desktop_lookup(k, "Icon"), *name = desktop_lookup(k, "Name");
+  free(k);
+  if (!name) { free(icon); return; } /* desinstalada */
+  tpins = realloc(tpins, (ntpins + 1) * sizeof *tpins);
+  tpins[ntpins++] = (TPin){strdup(id), icon ? icon : strdup("application-x-executable"), name};
+}
+static void tpins_load(void) {
+  char *p = pin_path(), *s = read_file(p, NULL);
+  free(p);
+  for (char *l = s, *e; l && *l; l = e) {
+    e = l + strcspn(l, "\n");
+    if (*e) *e++ = 0;
+    if (*l) tpin_add(l);
+  }
+  free(s);
+}
+static void tpins_save(void) {
+  char *p = pin_path(), *tmp = path_join(G.cfg, ".taskbar-pins.tmp");
+  FILE *f = fopen(tmp, "we");
+  if (f) {
+    for (int i = 0; i < ntpins; i++) fprintf(f, "%s\n", tpins[i].id);
+    fclose(f);
+    rename(tmp, p);
+  }
+  free(p); free(tmp);
+}
+static int tpin_of(const char *id) {
+  for (int i = 0; id && i < ntpins; i++) if (!strcmp(tpins[i].id, id)) return i;
+  return -1;
+}
+bool taskbar_pinned(const char *id) { return tpin_of(id) >= 0; }
+void taskbar_pin(const char *id, bool on) {
+  int i = tpin_of(id);
+  if (on && i < 0) tpin_add(id);
+  else if (!on && i >= 0) {
+    free(tpins[i].id); free(tpins[i].icon); free(tpins[i].name);
+    memmove(&tpins[i], &tpins[i + 1], (ntpins - i - 1) * sizeof *tpins);
+    ntpins--;
+  } else return;
+  tpins_save();
+  bar_dirty_all();
+}
+/* orden en la barra: cada anclada en su lugar (sus ventanas ahi, o el boton solo si esta cerrada) y luego las demas */
+typedef struct { Win *w; int pin, idx; } Slot; /* idx: su numero en la lista de ventanas */
+static int slots(Slot *out, int max) {
+  int n = 0, i;
+  Win *w;
+  for (int p = 0; p < ntpins && n < max; p++) {
+    bool any = false;
+    i = 0;
+    wl_list_for_each(w, &wins, link) {
+      if (n < max && w->desk && !strcmp(w->desk, tpins[p].id)) { out[n++] = (Slot){w, p, i}; any = true; }
+      i++;
+    }
+    if (!any && n < max) out[n++] = (Slot){NULL, p, -1};
+  }
+  i = 0;
+  wl_list_for_each(w, &wins, link) { if (n < max && (!ntpins || tpin_of(w->desk) < 0)) out[n++] = (Slot){w, -1, i}; i++; }
+  return n;
+}
+static void launch_desktop(const char *app_id);
+static void tpin_launch(int p) {
+  char *k = tpin_key(tpins[p].id);
+  launch_desktop(k);
+  free(k);
+}
 static void rf_stop(void) {
   if (rf.t) { sd_event_source_disable_unref(rf.t); rf.t = NULL; }
   rf.w = NULL;
@@ -312,7 +390,7 @@ static void launch_desktop(const char *app_id) {
   spawn_sh(exec);
   free(exec);
 }
-enum { A_NEW = 1, A_RESTORE, A_MIN, A_MAX, A_FULL, A_TOP, A_CLOSE };
+enum { A_NEW = 1, A_RESTORE, A_MIN, A_MAX, A_FULL, A_TOP, A_CLOSE, A_PIN };
 /* labwc solo cambia "siempre encima" en la ventana activa y con su atajo (Win+Ctrl+T): activarla y pulsarlo */
 static Win *top_pending;
 static int top_tries;
@@ -355,6 +433,7 @@ static void task_action(int id, void *data) {
     top_pending = w;
     break;
   case A_CLOSE: zwlr_foreign_toplevel_handle_v1_close(w->h); break;
+  case A_PIN: if (w->desk) taskbar_pin(w->desk, !taskbar_pinned(w->desk)); break;
   }
 }
 static void task_menu(Surf *bar, Win *w, int x, int width) {
@@ -365,6 +444,7 @@ static void task_menu(Surf *bar, Win *w, int x, int width) {
   free(name);
   char *path = desktop_lookup(w->app_id, "path");
   if (path) { it[n++] = (MItem){strdup("New window"), A_NEW, true}; free(path); }
+  if (w->desk) it[n++] = (MItem){strdup(taskbar_pinned(w->desk) ? "Unpin from taskbar" : "Pin to taskbar"), A_PIN, true};
   it[n++] = (MItem){strdup(""), 0, false, true};
   /* solo lo que tiene sentido para el estado actual, sin opciones apagadas */
   if (w->min || w->max) it[n++] = (MItem){strdup("Restore"), A_RESTORE, true};
@@ -375,6 +455,19 @@ static void task_menu(Surf *bar, Win *w, int x, int width) {
   it[n++] = (MItem){strdup(""), 0, false, true};
   it[n++] = (MItem){strdup("Close window"), A_CLOSE, true};
   menu_show(bar, x, width, it, n, task_action, w, NULL);
+}
+/* clic derecho en una anclada cerrada: abrirla o quitarla */
+static void pin_action(int id, void *data) {
+  int p = (int)(intptr_t)data;
+  if (p >= ntpins) return;
+  if (id == 1) tpin_launch(p);
+  else if (id == 2) taskbar_pin(tpins[p].id, false);
+}
+static void pin_menu(Surf *bar, int p, int x, int width) {
+  MItem *it = calloc(2, sizeof *it);
+  it[0] = (MItem){strdup(tpins[p].name), 1, true};
+  it[1] = (MItem){strdup("Unpin from taskbar"), 2, true};
+  menu_show(bar, x, width, it, 2, pin_action, (void *)(intptr_t)p, NULL);
 }
 static void show_desktop(void);
 /* Settings: si ya esta abierto se trae al frente; si no, se abre en la pagina pedida */
@@ -478,11 +571,14 @@ static void t_title(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const ch
 static void t_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *id) {
   Win *w = d;
   if (w->app_id && !strcmp(w->app_id, id)) return;
-  free(w->app_id); free(w->icon);
+  free(w->app_id); free(w->icon); free(w->desk);
   w->chg = true;
   w->app_id = strdup(id);
   w->icon = desktop_lookup(id, "Icon");
   if (!w->icon) w->icon = strdup(id);
+  char *path = desktop_lookup(id, "path"), *b = path ? strrchr(path, '/') : NULL;
+  w->desk = b ? strdup(b + 1) : NULL;
+  free(path);
 }
 static void t_output(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) {}
 static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *a) {
@@ -541,7 +637,7 @@ static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
   wl_list_remove(&w->link);
   nwins--;
   zwlr_foreign_toplevel_handle_v1_destroy(w->h);
-  free(w->title); free(w->app_id); free(w->icon); free(w);
+  free(w->title); free(w->app_id); free(w->icon); free(w->desk); free(w);
   bar_dirty_all();
 }
 static void t_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *p) {}
@@ -762,7 +858,7 @@ void bar_tick(void) {
   char s[64];
   const char *fmt = S.clock24 ? (S.show_date ? "%H:%M  %d/%m/%Y" : "%H:%M") : (S.show_date ? "%I:%M %p  %d/%m/%Y" : "%I:%M %p");
   strftime(s, sizeof s, fmt, localtime(&t));
-  if (strcmp(s, clock_s)) { snprintf(clock_s, sizeof clock_s, "%s", s); bar_dirty_all(); }
+  if (strcmp(s, clock_s)) { snprintf(clock_s, sizeof clock_s, "%s", s); bar_dirty_all(); pane_tick(); }
   refresh_layout();
   static time_t last;
   static time_t last_vol;
@@ -828,6 +924,7 @@ void tasks_init(void) {
   if (d) closedir(d);
   watch_netlink(NETLINK_ROUTE, RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE, NULL);
   watch_netlink(NETLINK_KOBJECT_UEVENT, 1, (void *)1);
+  tpins_load();
 }
 
 
@@ -840,13 +937,13 @@ static bool hot(BarData *b, int kind, int idx) { return b->hk == kind && b->hi =
 static bool shown(int kind) {
   int p = pane_kind();
   return p && ((kind == K_NET && p == PANE_NET) || (kind == K_BT && p == PANE_BT) || (kind == K_VOL && p == PANE_VOL) ||
-               (kind == K_BAT && p == PANE_BAT) || (kind == K_NOTIF && p == PANE_NOTIF));
+               (kind == K_BAT && p == PANE_BAT) || (kind == K_NOTIF && p == PANE_NOTIF) || (kind == K_CLOCK && p == PANE_CAL));
 }
 static int text_mod(Ctx *c, BarData *b, int right, int pad, const char *s, int kind, uint32_t bg) {
   int w = text_width(c, F_NORMAL, s) + 2 * pad, x = right - w;
   if (bg) fill(c, x, 0, w, BAR_H, bg);
   else if (shown(kind)) fill(c, x, 0, w, BAR_H, C_ACTIVE);
-  else if (hot(b, kind, 0) && kind != K_CLOCK && kind != K_LAYOUT) fill(c, x, 0, w, BAR_H, C_HOVER);
+  else if (hot(b, kind, 0) && kind != K_LAYOUT) fill(c, x, 0, w, BAR_H, C_HOVER);
   text_draw(c, F_NORMAL, x + pad, 0, BAR_H, 0, C_FG, s);
   hit_add(b, x, w, kind, 0);
   return x - 4;
@@ -859,7 +956,8 @@ static int clock_mod(Ctx *c, BarData *b, int right) {
   snprintf(t, sizeof t, "%.*s", (int)(sep - clock_s), clock_s);
   const char *d = sep + 2;
   int tw = text_width(c, F_NORMAL, t), dw = text_width(c, F_NORMAL, d), w = MAX(tw, dw) + 18, x = right - w, h = BAR_H / 2;
-  if (hot(b, K_CLOCK, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
+  if (shown(K_CLOCK)) fill(c, x, 0, w, BAR_H, C_ACTIVE);
+  else if (hot(b, K_CLOCK, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
   text_draw(c, F_NORMAL, x + (w - tw) / 2, 2, h, 0, C_FG, t);
   text_draw(c, F_NORMAL, x + (w - dw) / 2, h - 2, h, 0, C_FG, d);
   hit_add(b, x, w, K_CLOCK, 0);
@@ -937,26 +1035,39 @@ static void bar_paint(Surf *f, Ctx *c) {
   if (stx) text_draw(c, F_NORMAL, 16 + (si ? is + 8 : 0), 0, BAR_H, 0, C_WHITE, stx);
   hit_add(b, 0, sw, K_START, 0);
   int x = sw + 2, avail = r - x;
-  if (nwins) {
-    int w = CLAMP(avail / nwins - 2, 38, 190), i = 0;
-    Win *win;
-    wl_list_for_each(win, &wins, link) {
-      if (x + w > r) break;
-      /* Windows 10: sin fondo; la activa mas clara con raya completa, las demas con raya corta */
-      bool h = hot(b, K_TASK, i) || win == drag.w;
-      if (win->active) fill(c, x, 0, w, BAR_H, h ? 0xff454545 : C_ACTIVE);
-      else if (h) fill(c, x, 0, w, BAR_H, C_HOVER);
-      if (win->active) fill(c, x, BAR_H - 2, w, 2, C_ACCENT_HI);
-      else fill(c, x + 6, BAR_H - 2, w - 12, 2, C_ACCENT_HI);
-      pixman_image_t *ic = icon_get(win->icon, 20 * c->s, NULL);
-      if (!ic) ic = icon_get("application-x-executable", 20 * c->s, NULL);
-      int ix = w >= 70 ? x + 8 : x + (w - 20) / 2;
-      icon_draw(c, ic, ix, (BAR_H - 20) / 2, 20);
-      if (w >= 70) text_draw(c, F_NORMAL, x + 36, 0, BAR_H - 2, w - 44, C_FG, win->title ? win->title : "");
-      hit_add(b, x, w, K_TASK, i);
-      x += w + 2;
-      i++;
+  Slot sl[64];
+  int ns = slots(sl, 64), nw = 0, np = 0;
+  for (int k = 0; k < ns; k++) { if (sl[k].w) nw++; else np++; }
+  if (!ns) return;
+  const int PINW = 48;
+  int w = nw ? CLAMP((avail - np * (PINW + 2)) / nw - 2, 38, 190) : 0;
+  for (int k = 0; k < ns; k++) {
+    Win *win = sl[k].w;
+    if (!win) { /* anclada y cerrada: solo el icono, sin raya */
+      if (x + PINW > r) break;
+      if (hot(b, K_PIN, sl[k].pin)) fill(c, x, 0, PINW, BAR_H, C_HOVER);
+      pixman_image_t *ic = icon_get(tpins[sl[k].pin].icon, 24 * c->s, NULL);
+      if (!ic) ic = icon_get("application-x-executable", 24 * c->s, NULL);
+      icon_draw(c, ic, x + (PINW - 24) / 2, (BAR_H - 24) / 2, 24);
+      hit_add(b, x, PINW, K_PIN, sl[k].pin);
+      x += PINW + 2;
+      continue;
     }
+    if (x + w > r) break;
+    int i = sl[k].idx;
+    /* Windows 10: sin fondo; la activa mas clara con raya completa, las demas con raya corta */
+    bool h = hot(b, K_TASK, i) || win == drag.w;
+    if (win->active) fill(c, x, 0, w, BAR_H, h ? 0xff454545 : C_ACTIVE);
+    else if (h) fill(c, x, 0, w, BAR_H, C_HOVER);
+    if (win->active) fill(c, x, BAR_H - 2, w, 2, C_ACCENT_HI);
+    else fill(c, x + 6, BAR_H - 2, w - 12, 2, C_ACCENT_HI);
+    pixman_image_t *ic = icon_get(win->icon, 20 * c->s, NULL);
+    if (!ic) ic = icon_get("application-x-executable", 20 * c->s, NULL);
+    int ix = w >= 70 ? x + 8 : x + (w - 20) / 2;
+    icon_draw(c, ic, ix, (BAR_H - 20) / 2, 20);
+    if (w >= 70) text_draw(c, F_NORMAL, x + 36, 0, BAR_H - 2, w - 44, C_FG, win->title ? win->title : "");
+    hit_add(b, x, w, K_TASK, i);
+    x += w + 2;
   }
 }
 static Hit *hit_at(BarData *b, int x) {
@@ -1066,6 +1177,11 @@ static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
     else if (button == BTN_RIGHT) task_menu(f, w, h->x, h->w);
     break;
   }
+  case K_PIN:
+    if (h->idx >= ntpins) break;
+    if (button == BTN_RIGHT) pin_menu(f, h->idx, h->x, h->w);
+    else tpin_launch(h->idx);
+    break;
   case K_TRAY: tray_press(f, h->x, h->idx, button); break;
   case K_DRIVES: mount_menu(f, h->x, h->w); break;
   case K_NET: if (left) pane_toggle(PANE_NET, f, h->x, h->w); break;
@@ -1074,6 +1190,7 @@ static void bar_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
   case K_BAT: if (left) pane_toggle(PANE_BAT, f, h->x, h->w); break;
   case K_POWER: if (left) panel("power"); break;
   case K_NOTIF: if (left) pane_toggle(PANE_NOTIF, f, h->x, h->w); break;
+  case K_CLOCK: if (left) pane_toggle(PANE_CAL, f, h->x, h->w); break;
   case K_DESK: if (left) show_desktop(); break;
   }
 }
@@ -1130,17 +1247,20 @@ void bar_key(const char *what) {
   Output *o, *out = NULL;
   wl_list_for_each(o, &G.outputs, link) if (o->bar.ls) { out = o; break; }
   if (!out) return;
-  if (!strncmp(what, "task ", 5)) {
-    Win *w = win_at(atoi(what + 5) - 1);
-    if (!w) return;
+  if (!strncmp(what, "task ", 5)) { /* Win+1..9: el N-esimo boton, anclados incluidos */
+    Slot sl[64];
+    int n = slots(sl, 64), k = atoi(what + 5) - 1;
+    if (k < 0 || k >= n) return;
+    if (!sl[k].w) { tpin_launch(sl[k].pin); return; }
+    Win *w = sl[k].w;
     if (w->active && !w->min) zwlr_foreign_toplevel_handle_v1_set_minimized(w->h);
     else activate(w);
     return;
   }
-  static const char *names[] = {"bat", "net", "bt", "vol", "notif"};
-  static const int kinds[] = {K_BAT, K_NET, K_BT, K_VOL, K_NOTIF}, panes[] = {PANE_BAT, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF};
+  static const char *names[] = {"bat", "net", "bt", "vol", "notif", "cal"};
+  static const int kinds[] = {K_BAT, K_NET, K_BT, K_VOL, K_NOTIF, K_CLOCK}, panes[] = {PANE_BAT, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF, PANE_CAL};
   BarData *b = out->bar.data;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 6; i++) {
     if (strcmp(what + 5, names[i])) continue;
     int x = out->bar.w - 40, w = 40; /* si el boton esta oculto, se abre a la derecha */
     for (int k = 0; b && k < b->n; k++) if (b->hit[k].kind == kinds[i]) { x = b->hit[k].x; w = b->hit[k].w; }

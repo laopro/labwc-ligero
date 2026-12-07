@@ -45,9 +45,10 @@
     <keybind key="W-p"><action name="ForEach"><query identifier="labwc-settings"/><then><action name="Focus"/><action name="Raise"/></then><none><action name="Execute" command="@CFG@/bin/labwc-settings Display"/></none></action></keybind>
     <keybind key="W-i"><action name="ForEach"><query identifier="labwc-settings"/><then><action name="Focus"/><action name="Raise"/></then><none><action name="Execute" command="@CFG@/bin/labwc-settings"/></none></action></keybind>
     <keybind key="W-Pause"><action name="ForEach"><query identifier="labwc-settings"/><then><action name="Focus"/><action name="Raise"/></then><none><action name="Execute" command="@CFG@/bin/labwc-settings About"/></none></action></keybind>
-    <keybind key="W-a"><action name="Execute" command="@CFG@/panel pane net"/></keybind>
+    <keybind key="W-a"><action name="Execute" command="@CFG@/panel pane notif"/></keybind>
     <keybind key="W-k"><action name="Execute" command="@CFG@/panel pane bt"/></keybind>
     <keybind key="W-n"><action name="Execute" command="@CFG@/panel pane notif"/></keybind>
+    <keybind key="W-A-d"><action name="Execute" command="@CFG@/panel pane cal"/></keybind>
     <keybind key="W-x"><action name="Execute" command="@CFG@/panel power"/></keybind>
     <keybind key="W-s"><action name="Execute" command="@CFG@/panel start"/></keybind>
     <keybind key="W-r"><action name="Execute" command="@CFG@/panel start"/></keybind>

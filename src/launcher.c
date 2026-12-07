@@ -613,6 +613,7 @@ static void pop_open(int x, int y, int app) {
   L.pop_app = app;
   #define POP(l, id) (L.pop_lbl[L.pop_n] = l, L.pop_id[L.pop_n++] = id)
   if (app >= 0) POP(pin_of(app) >= 0 ? "Unpin from Start" : "Pin to Start", 10);
+  if (app >= 0) POP(taskbar_pinned(L.apps[app].id) ? "Unpin from taskbar" : "Pin to taskbar", 11);
   else if (app == -2) { POP("Lock", 0); POP("Sign out", 3); }
   else { POP("Sleep", 1); if (can_hibernate()) POP("Hibernate", 2); POP("Shut down", 5); POP("Restart", 4); }
   #undef POP
@@ -637,7 +638,8 @@ static void pop_act(int k) {
     save_pins();
     L.ttop = 0;
     surf_resize(&L.surf, width(), height()); /* aparece o se va la columna de mosaicos */
-  } else if (id < 6) { pwr_run(id); return; }
+  } else if (id == 11 && app >= 0) taskbar_pin(L.apps[app].id, !taskbar_pinned(L.apps[app].id));
+  else if (id < 6) { pwr_run(id); return; }
   surf_dirty(&L.surf);
 }
 static int rail_y(int i);

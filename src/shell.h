@@ -224,11 +224,14 @@ void bar_set_layer(void);
 void bar_dnd_motion(Surf *bar, int x, int y); /* arrastre de archivos sobre la barra */
 void bar_dnd_end(void);
 void bar_key(const char *what);
+bool taskbar_pinned(const char *desktop_id); /* "firefox.desktop" */
+void taskbar_pin(const char *desktop_id, bool on);
 bool menu_is_open(void);
 void menu_key(uint32_t sym); /* flechas, Enter y Esc en los menus emergentes */ /* "task N" / "pane ..." */
 
 /* pane.c: paneles dentro de la barra (sin GTK) */
-enum { PANE_BAT = 1, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF };
+enum { PANE_BAT = 1, PANE_NET, PANE_BT, PANE_VOL, PANE_NOTIF, PANE_CAL };
+void pane_tick(void); /* el reloj cambio de minuto */
 void pane_key(uint32_t sym, const char *utf8);
 void kb_acquire(void);
 void kb_release(void);

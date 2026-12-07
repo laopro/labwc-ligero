@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <langinfo.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -13,8 +14,9 @@
 extern char **environ;
 
 /* R_STEPS: deslizador con paradas (modo de energia);
- * R_HEAD: renglon que despliega una lista (dispositivo de sonido); R_LINK: texto azul; R_BTNS: botones a la derecha */
-enum { R_TITLE, R_TEXT, R_SLIDER, R_CHOICE, R_SEP, R_TOGGLE, R_ITEM, R_BUTTON, R_ENTRY, R_STEPS, R_HEAD, R_LINK, R_BTNS };
+ * R_HEAD: renglon que despliega una lista (dispositivo de sonido); R_LINK: texto azul; R_BTNS: botones a la derecha;
+ * R_CAL: el mes del calendario */
+enum { R_TITLE, R_TEXT, R_SLIDER, R_CHOICE, R_SEP, R_TOGGLE, R_ITEM, R_BUTTON, R_ENTRY, R_STEPS, R_HEAD, R_LINK, R_BTNS, R_CAL };
 typedef struct {
   int k, id, val;
   int x, y, w, h; /* lugar (y sin desplazar; los de abajo, desde el inicio del pie) */
@@ -45,12 +47,17 @@ static struct {
   sd_event_source *scan_timer;
   int scan_ticks;
   bool bt_checked; /* ya se revisaron los audifonos conectados al abrir */
+  int cal; /* calendario: meses desde el actual */
 } P = {.hover = -1, .drag = -1};
 
 #define PW 360
 #define PAD 12
 #define MAXH 560
 #define VAL_W 46
+#define CAL_HEAD 40
+#define CAL_WD 28
+#define CAL_CELL 40
+#define CAL_CW ((PW - 2 * PAD) / 7)
 
 static void rebuild(void);
 
@@ -68,6 +75,7 @@ static int row_h(int k) {
   case R_BUTTON: case R_BTNS: return 40;
   case R_ENTRY: return 44;
   case R_STEPS: return 50;
+  case R_CAL: return CAL_HEAD + CAL_WD + 6 * CAL_CELL + 4;
   default: return 13;
   }
 }
@@ -286,6 +294,96 @@ static int wifi_set_done(sd_bus_message *m, void *u, sd_bus_error *e) {
   if (P.open && P.kind == PANE_NET) { wifi_query(false); rebuild(); }
   return 0;
 }
+
+/* ---------- calendario (clic en el reloj), como Windows 10: hora, fecha y el mes ---------- */
+static void cal_rows(void) {
+  time_t t = time(NULL);
+  struct tm tm;
+  localtime_r(&t, &tm);
+  char s[96];
+  strftime(s, sizeof s, S.clock24 ? "%H:%M" : "%I:%M %p", &tm);
+  add(R_TITLE, 0, s[0] == '0' && !S.clock24 ? s + 1 : s, NULL);
+  strftime(s, sizeof s, "%A, %B %e, %Y", &tm);
+  char *d = s; /* "%e" deja un espacio delante de los dias de un digito */
+  for (char *q = strstr(d, "  "); q; q = strstr(q, "  ")) memmove(q, q + 1, strlen(q));
+  add(R_LINK, 1, d, NULL);
+  add(R_SEP, 0, NULL, NULL);
+  add(R_CAL, 2, NULL, NULL);
+}
+static void cal_month(int *y, int *m) { /* el mes que se ve */
+  time_t t = time(NULL);
+  struct tm tm;
+  localtime_r(&t, &tm);
+  int k = tm.tm_year * 12 + tm.tm_mon + P.cal;
+  *y = k / 12 + 1900; *m = k % 12;
+}
+static int first_wday(void) { /* el primer dia de la semana segun el idioma (1 = domingo) */
+  int d = 1;
+#ifdef _NL_TIME_FIRST_WEEKDAY
+  d = *nl_langinfo(_NL_TIME_FIRST_WEEKDAY);
+#endif
+  return d >= 1 && d <= 7 ? d - 1 : 0;
+}
+static void cal_paint(Ctx *c, int y) {
+  int yy, mm;
+  cal_month(&yy, &mm);
+  struct tm tm = {.tm_year = yy - 1900, .tm_mon = mm, .tm_mday = 1, .tm_hour = 12};
+  mktime(&tm);
+  char s[64];
+  strftime(s, sizeof s, "%B %Y", &tm);
+  bool hot = P.hover >= 0 && P.r[P.hover].k == R_CAL;
+  text_draw(c, F_BOLD, PAD, y, CAL_HEAD, 0, hot && P.hpart == 3 ? C_ACCENT_HI : C_FG, s);
+  for (int b = 0; b < 2; b++) { /* flechas: mes anterior (arriba) y siguiente (abajo) */
+    int bx = PW - PAD - 64 + b * 32;
+    if (hot && P.hpart == b + 1) fill(c, bx, y + 4, 30, CAL_HEAD - 8, C_HOVER);
+    for (int k = 0; k < 5; k++) {
+      int ry = y + CAL_HEAD / 2 + (b ? k - 2 : 2 - k);
+      fill(c, bx + 10 + k, ry, 1, 1, C_FG);
+      fill(c, bx + 18 - k, ry, 1, 1, C_FG);
+    }
+  }
+  int fw = first_wday(), cw = CAL_CW, x0 = PAD + (PW - 2 * PAD - 7 * cw) / 2;
+  y += CAL_HEAD;
+  for (int i = 0; i < 7; i++) {
+    struct tm w = {.tm_wday = (fw + i) % 7};
+    char a[16];
+    strftime(a, sizeof a, "%a", &w);
+    a[2] = 0;
+    text_draw(c, F_NORMAL, x0 + i * cw + (cw - text_width(c, F_NORMAL, a)) / 2, y, CAL_WD, 0, C_FG, a);
+  }
+  y += CAL_WD;
+  time_t now = time(NULL);
+  struct tm today;
+  localtime_r(&now, &today);
+  static const int DM[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  bool leap = (yy % 4 == 0 && yy % 100) || yy % 400 == 0;
+  int pm = (mm + 11) % 12, ppy = mm ? yy : yy - 1;
+  bool pleap = (ppy % 4 == 0 && ppy % 100) || ppy % 400 == 0;
+  int days = DM[mm] + (mm == 1 && leap), pdays = DM[pm] + (pm == 1 && pleap);
+  int lead = (tm.tm_wday - fw + 7) % 7;
+  bool this_month = today.tm_year == yy - 1900 && today.tm_mon == mm;
+  for (int k = 0; k < 42; k++) {
+    int day = k - lead + 1, cx = x0 + k % 7 * cw, cy = y + k / 7 * CAL_CELL;
+    bool in = day >= 1 && day <= days, is_today = in && this_month && day == today.tm_mday;
+    if (is_today) fill(c, cx + 2, cy + 2, cw - 4, CAL_CELL - 4, C_ACCENT);
+    char n[4];
+    snprintf(n, sizeof n, "%d", day < 1 ? pdays + day : day > days ? day - days : day);
+    text_draw(c, F_NORMAL, cx + (cw - text_width(c, F_NORMAL, n)) / 2, cy, CAL_CELL, 0, in ? C_FG : C_DIM, n);
+  }
+}
+static int cal_part(int x, int y) { /* 1 anterior, 2 siguiente, 3 el titulo (vuelve a hoy) */
+  if (y >= CAL_HEAD) return 0;
+  if (x >= PW - PAD - 64 && x < PW - PAD - 34) return 1;
+  if (x >= PW - PAD - 32 && x < PW - PAD - 2) return 2;
+  return x < PW / 2 ? 3 : 0;
+}
+static void cal_act(Row *r, int part) {
+  if (r->id == 1) { pane_close(); open_settings("Taskbar"); return; }
+  if (r->k != R_CAL || !part) return;
+  P.cal = part == 1 ? P.cal - 1 : part == 2 ? P.cal + 1 : 0;
+  surf_dirty(&P.surf);
+}
+void pane_tick(void) { if (P.open && P.kind == PANE_CAL) rebuild(); }
 
 /* Centro de actividades: avisos y No molestar, de alto completo como Windows 10 */
 static void notif_rows(void) {
@@ -1136,6 +1234,7 @@ static void pane_paint(Surf *f, Ctx *c) {
       break;
     }
     case R_TEXT: text_draw(c, F_NORMAL, PAD, y, h, w, C_DIM, r->text); break;
+    case R_CAL: cal_paint(c, y); break;
     case R_SEP: fill(c, PAD, y + h / 2, w, 1, C_BORDER); break;
     case R_TOGGLE:
       if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 0, C_HOVER);
@@ -1207,6 +1306,7 @@ static void act(Row *r, int part) {
   case PANE_VOL: sound_act(r, part); break;
   case PANE_BT: bt_act(r, part); break;
   case PANE_NET: wifi_act(r, part); break;
+  case PANE_CAL: cal_act(r, part); break;
   }
 }
 /* que parte de la fila: 1 = boton principal / enlace / icono, 2 = boton secundario */
@@ -1257,6 +1357,7 @@ static void pane_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) 
     break;
   }
   case R_BTNS: case R_TITLE: if (part) act(r, part); break;
+  case R_CAL: act(r, cal_part(x, y - row_y(i))); break;
   case R_CHOICE: case R_TOGGLE: case R_BUTTON: case R_HEAD: case R_LINK: act(r, 0); break;
   }
 }
@@ -1273,10 +1374,10 @@ static void pane_motion(Surf *f, int x, int y) {
   int i = row_at(x, y), part = 0;
   if (i >= 0) {
     Row *r = &P.r[i];
-    part = part_at(r, x);
+    part = r->k == R_CAL ? cal_part(x, y - row_y(i)) : part_at(r, x);
     int k = r->k;
     if (k == R_TEXT || k == R_SEP || k == R_ENTRY || k == R_STEPS) i = -1;
-    else if ((k == R_SLIDER || k == R_BTNS || k == R_TITLE) && !part) i = -1;
+    else if ((k == R_SLIDER || k == R_BTNS || k == R_TITLE || k == R_CAL) && !part) i = -1;
   }
   if (i != P.hover || part != P.hpart) { P.hover = i; P.hpart = part; surf_dirty(f); }
 }
@@ -1286,6 +1387,7 @@ static void pane_leave(Surf *f) {
 }
 static void pane_scroll(Surf *f, int x, int y, int dir) {
   int i = row_at(x, y);
+  if (i >= 0 && P.r[i].k == R_CAL) { P.cal += dir > 0 ? 1 : -1; surf_dirty(f); return; } /* rueda: otro mes */
   if (i >= 0 && P.r[i].k == R_SLIDER) { /* rueda sobre un slider: cambia el valor */
     Row *r = &P.r[i];
     r->val = CLAMP(r->val - dir * 5, P.kind == PANE_VOL ? 0 : 1, 100);
@@ -1308,6 +1410,7 @@ static void build_rows(void) {
   case PANE_VOL: sound_rows(); break;
   case PANE_BT: bt_rows(); break;
   case PANE_NET: wifi_rows(); break;
+  case PANE_CAL: cal_rows(); break;
   }
   lay();
 }
@@ -1371,6 +1474,7 @@ void pane_toggle(int kind, Surf *bar, int ax, int aw) {
   if (!bar->ls) return;
   P.kind = kind;
   P.bt_checked = false;
+  P.cal = 0;
   P.bar = bar;
   P.ax = ax; P.aw = aw;
   P.scroll = 0;
