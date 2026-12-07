@@ -632,6 +632,7 @@ static void item_menu(Item *t, int x, int y) {
 }
 static void item_press(Surf *f, int x, int y, uint32_t b, uint32_t serial) {
   Item *t = (Item *)f;
+  if (pane_open() || launcher_open()) { panel("close"); return; } /* Wi-Fi, volumen, Inicio...: se cierran como en Windows */
   if (menu_is_open() && b != BTN_RIGHT) { menu_close(); return; }
   if (R.it) { rename_commit(); return; }
   kb_acquire();
@@ -779,7 +780,8 @@ static void desk_menu(int x, int y) {
   menu_show_at(&D.out->wall, x, y, it, n, dmenu_pick, m, dmenu_free);
 }
 static void wall_press(Surf *f, int x, int y, uint32_t b, uint32_t serial) {
-  if (menu_is_open()) { menu_close(); return; } /* el menu es de este mismo programa: labwc no lo cierra solo */
+  /* menus, paneles (Wi-Fi, Bluetooth, volumen, bateria...) e Inicio son de este mismo programa: labwc no los cierra solo */
+  if (menu_is_open() || pane_open() || launcher_open()) { panel("close"); return; }
   if (R.it) { rename_commit(); return; }
   kb_acquire(); /* el escritorio queda activo: Ctrl+A, Supr, flechas... */
   if (b == BTN_RIGHT) { select_only(NULL); desk_menu(x, y); return; }
