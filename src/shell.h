@@ -63,6 +63,7 @@ struct Settings {
   bool menu_frequent;
   char icon_theme[64];
   char start_text[64], start_icon[256]; /* boton de Inicio */
+  bool desk_icons, desk_trash;          /* iconos del escritorio y Papelera */
 };
 extern struct Settings S;
 void settings_load(void);
@@ -154,6 +155,7 @@ extern struct G G;
 void surf_init(Surf *f);
 void surf_layer(Surf *f, Output *o, uint32_t layer, uint32_t anchor, int w, int h, int zone, const char *ns);
 void surf_popup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h, bool up);
+void surf_subpopup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h);
 void surf_resize(Surf *f, int w, int h);
 void surf_destroy(Surf *f);
 void surf_dirty(Surf *f);
@@ -208,10 +210,12 @@ typedef struct MItem {
   int id;
   bool enabled, sep, toggle, checked, header;
   int indent;
+  bool submenu; /* abre a un lado los que le siguen con mas sangria (como "New ›" en Windows) */
 } MItem;
 typedef void (*MenuFn)(int id, void *data);
 void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *));
 void menu_close(void);
+void menu_show_at(Surf *parent, int x, int y, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *));
 void bar_set_layer(void);
 void bar_dnd_motion(Surf *bar, int x, int y); /* arrastre de archivos sobre la barra */
 void bar_dnd_end(void);
@@ -287,3 +291,14 @@ void wall_reload(void);
 void idle_init(void);
 void clip_init(void);
 void idle_reload(void);
+
+/* desk.c: iconos del escritorio */
+void desk_init(void);
+void desk_screen(void);
+void desk_reload(void);
+void desk_redraw(void);
+void desk_output_gone(Output *o);
+void desk_command(const char *what);
+void desk_kfocus(struct wl_surface *s, bool in);
+bool desk_wants_kb(void);
+bool desk_key(uint32_t sym, const char *utf8);

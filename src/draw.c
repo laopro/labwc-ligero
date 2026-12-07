@@ -24,6 +24,11 @@ static pixman_color_t color(uint32_t argb) {
   return (pixman_color_t){r * a / 255 * 257, g * a / 255 * 257, b * a / 255 * 257, a * 257};
 }
 static void rect_px(pixman_image_t *img, int x, int y, int w, int h, uint32_t argb) {
+  /* pixman no recorta al borde de la imagen: dibujar fuera escribe en memoria ajena (se caia el recorte de pantalla) */
+  int W = pixman_image_get_width(img), H = pixman_image_get_height(img);
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  w = MIN(w, W - x); h = MIN(h, H - y);
   if (w <= 0 || h <= 0) return;
   pixman_color_t c = color(argb);
   pixman_box32_t b = {x, y, x + w, y + h};

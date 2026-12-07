@@ -29,6 +29,7 @@ typedef struct Win {
   bool max, min, active, full;
   int hidden; /* mostrar escritorio: 1 estaba visible, 2 ademas activa */
   bool ontop;  /* puesta "siempre encima" desde la barra (labwc no lo informa) */
+  bool chg;    /* cambio algo mas que el titulo desde el ultimo "done" */
 } Win;
 static struct wl_list wins;
 /* arrastrar un boton para reordenar; el clic izquierdo actua al soltar */
@@ -52,20 +53,24 @@ static void rf_state(Win *w) {
 }
 
 /* ---------- menu emergente ---------- */
-static bool pickable(int i);
-static void menu_run(int i);
-static struct {
+/* Una lista de renglones; los que tienen "submenu" abren a un lado los que les siguen con mas sangria. */
+typedef struct {
   Surf surf;
-  MItem *items;
+  MItem *items; /* copias de los renglones visibles (las etiquetas son de M.all) */
+  int *map;     /* renglon visible -> indice en M.all */
   int n, hover, pressed;
+} MList;
+static struct {
+  MList top, sub;
+  MItem *all;
+  int nall, owner; /* owner: renglon de arriba cuyo submenu esta abierto (-1 ninguno) */
   MenuFn fn;
   void *data;
   void (*free_data)(void *);
-  bool open;
+  bool open, sub_open;
 } M;
 #define ITEM_H 26
 #define SEP_H 9
-
 static bool flag_up(void) {
   char *p = path_join(G.rt, "labwc-bar-up");
   bool e = !access(p, F_OK);
@@ -91,62 +96,115 @@ void bar_flag_changed(void) {
 }
 bool any_menu_open(void) { return M.open || pane_open(); }
 void bar_set_layer(void) { set_layer(); }
-
+/* los renglones de M.all desde "from" hasta que la sangria baje de "lvl" (saltando lo que cuelga de submenus) */
+static void list_build(MList *l, int from, int lvl) {
+  free(l->items); free(l->map);
+  l->items = calloc(M.nall + 1, sizeof *l->items);
+  l->map = calloc(M.nall + 1, sizeof *l->map);
+  l->n = 0; l->hover = l->pressed = -1;
+  for (int i = from; i < M.nall && M.all[i].indent >= lvl; i++) {
+    if (M.all[i].indent > lvl) continue; /* hijo de un submenu de este nivel */
+    l->items[l->n] = M.all[i];
+    l->items[l->n].indent = 0;
+    l->map[l->n++] = i;
+  }
+}
+static void list_free(MList *l) {
+  if (l->surf.s) surf_destroy(&l->surf);
+  free(l->items); free(l->map);
+  l->items = NULL; l->map = NULL; l->n = 0;
+}
+static void sub_close(void) {
+  if (!M.sub_open) return;
+  M.sub_open = false;
+  list_free(&M.sub);
+  M.owner = -1;
+  if (M.top.surf.s) surf_dirty(&M.top.surf);
+}
 void menu_close(void) {
   if (!M.open) return;
+  sub_close();
   M.open = false;
-  surf_destroy(&M.surf);
-  for (int i = 0; i < M.n; i++) free(M.items[i].label);
-  free(M.items);
+  list_free(&M.top);
+  for (int i = 0; i < M.nall; i++) free(M.all[i].label);
+  free(M.all);
   if (M.free_data) M.free_data(M.data);
-  M.items = NULL; M.n = 0; M.data = NULL; M.free_data = NULL;
+  M.all = NULL; M.nall = 0; M.data = NULL; M.free_data = NULL;
   set_layer();
   kb_release();
   malloc_trim(0); /* lo que se abrio y se cerro vuelve al sistema */
 }
 bool menu_is_open(void) { return M.open; }
-static int item_y(int i) {
+static int item_y(MList *l, int i) {
   int y = 4;
-  for (int k = 0; k < i; k++) y += M.items[k].sep ? SEP_H : ITEM_H;
+  for (int k = 0; k < i; k++) y += l->items[k].sep ? SEP_H : ITEM_H;
   return y;
 }
-static void menu_paint(Surf *f, Ctx *c) {
+static void list_paint(Surf *f, Ctx *c) {
+  MList *l = f == &M.sub.surf ? &M.sub : &M.top;
   fill(c, 0, 0, f->w, f->h, 0xff7a7a7a);  /* borde fino gris claro, como Windows 10 */
   fill(c, 1, 1, f->w - 2, f->h - 2, C_MENU);
-  for (int i = 0; i < M.n; i++) {
-    MItem *it = &M.items[i];
-    int y = item_y(i);
+  for (int i = 0; i < l->n; i++) {
+    MItem *it = &l->items[i];
+    int y = item_y(l, i);
     if (it->sep) { fill(c, 30, y + 4, f->w - 38, 1, 0xff5a5a5a); continue; }
-    bool hot = i == M.hover && it->enabled && !it->header;
+    bool hot = (i == l->hover || (l == &M.top && i == M.owner)) && it->enabled && !it->header;
     if (hot) fill(c, 3, y, f->w - 6, ITEM_H, C_MENU_HOT); /* Windows 10: gris al pasar, no color */
     uint32_t col = hot ? C_WHITE : (!it->enabled || it->header) ? C_DIM : C_FG;
     if (it->toggle && it->checked) text_draw(c, F_NORMAL, 10, y, ITEM_H, 0, col, "✓");
-    text_draw(c, it->header ? F_BOLD : F_NORMAL, 32 + it->indent * 12, y, ITEM_H, f->w - 48 - it->indent * 12, col, it->label);
+    text_draw(c, it->header ? F_BOLD : F_NORMAL, 32 + it->indent * 12, y, ITEM_H, f->w - 48 - it->indent * 12 - (it->submenu ? 16 : 0), col, it->label);
+    if (it->submenu) text_draw(c, F_NORMAL, f->w - 22, y, ITEM_H, 0, col, "›");
   }
 }
-static int menu_at(int y) {
-  for (int i = 0; i < M.n; i++) {
-    int t = item_y(i);
-    if (y >= t && y < t + (M.items[i].sep ? SEP_H : ITEM_H)) return i;
+static int list_at(MList *l, int y) {
+  for (int i = 0; i < l->n; i++) {
+    int t = item_y(l, i);
+    if (y >= t && y < t + (l->items[i].sep ? SEP_H : ITEM_H)) return i;
   }
   return -1;
 }
-static void menu_motion(Surf *f, int x, int y) {
-  int h = menu_at(y);
-  if (h != M.hover) { M.hover = h; surf_dirty(f); }
+static bool pickable(MList *l, int i) { return i >= 0 && i < l->n && l->items[i].enabled && !l->items[i].sep && !l->items[i].header; }
+static void list_size(MList *l, int scale, int *w, int *h) {
+  Ctx t = {NULL, scale};
+  *w = 160; *h = 8;
+  for (int i = 0; i < l->n; i++) {
+    if (!l->items[i].sep) *w = MAX(*w, text_width(&t, l->items[i].header ? F_BOLD : F_NORMAL, l->items[i].label) + 64 + (l->items[i].submenu ? 16 : 0));
+    *h += l->items[i].sep ? SEP_H : ITEM_H;
+  }
+  *w = MIN(*w, 480);
 }
-static void menu_leave(Surf *f) { M.hover = -1; surf_dirty(f); }
-static void menu_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) { M.pressed = menu_at(y); }
-/* como en Windows: la opcion se elige al soltar el boton sobre ella */
-static void menu_release(Surf *f, int x, int y, uint32_t button) {
-  int i = menu_at(y);
-  if (i < 0 || i != M.pressed || (button != 0x110 && button != 0x111)) return;
-  if (pickable(i)) menu_run(i);
+static void list_motion(Surf *f, int x, int y);
+static void list_leave(Surf *f);
+static void list_press(Surf *f, int x, int y, uint32_t button, uint32_t serial);
+static void list_release(Surf *f, int x, int y, uint32_t button);
+static void menu_done(Surf *f) { if (f == &M.sub.surf) sub_close(); else menu_close(); }
+static void list_surf(MList *l) {
+  surf_init(&l->surf);
+  l->surf.paint = list_paint;
+  l->surf.motion = list_motion;
+  l->surf.leave = list_leave;
+  l->surf.press = list_press;
+  l->surf.release = list_release;
+  l->surf.closed = menu_done;
 }
-static void menu_done(Surf *f) { menu_close(); }
-static bool pickable(int i) { return i >= 0 && i < M.n && M.items[i].enabled && !M.items[i].sep && !M.items[i].header; }
-static void menu_run(int i) {
-  int id = M.items[i].id;
+static void sub_open(int i) { /* el submenu del renglon i de arriba */
+  if (M.sub_open && M.owner == i) return;
+  sub_close();
+  if (!pickable(&M.top, i) || !M.top.items[i].submenu) return;
+  int a = M.top.map[i];
+  list_build(&M.sub, a + 1, M.all[a].indent + 1);
+  if (!M.sub.n) return;
+  M.sub_open = true;
+  M.owner = i;
+  int w, h;
+  list_size(&M.sub, M.top.surf.scale, &w, &h);
+  list_surf(&M.sub);
+  surf_subpopup(&M.sub.surf, &M.top.surf, 0, item_y(&M.top, i) - 4, M.top.surf.w - 3, ITEM_H, w, h);
+  surf_dirty(&M.top.surf);
+}
+static void list_run(MList *l, int i) {
+  if (l == &M.top && l->items[i].submenu) { sub_open(i); if (M.sub_open) { M.sub.hover = 0; surf_dirty(&M.sub.surf); } return; }
+  int id = l->items[i].id;
   MenuFn fn = M.fn;
   void *data = M.data;
   void (*fd)(void *) = M.free_data;
@@ -155,21 +213,54 @@ static void menu_run(int i) {
   fn(id, data);
   if (fd) fd(data);
 }
+static void list_motion(Surf *f, int x, int y) {
+  MList *l = f == &M.sub.surf ? &M.sub : &M.top;
+  int h = list_at(l, y);
+  if (h != l->hover) { l->hover = h; surf_dirty(f); }
+  if (l == &M.top && h >= 0 && !l->items[h].sep) { /* como Windows: pasar por "New ›" lo abre; pasar por otro lo cierra */
+    if (l->items[h].submenu) sub_open(h);
+    else sub_close();
+  }
+}
+static void list_leave(Surf *f) {
+  MList *l = f == &M.sub.surf ? &M.sub : &M.top;
+  l->hover = -1;
+  surf_dirty(f);
+}
+static void list_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
+  MList *l = f == &M.sub.surf ? &M.sub : &M.top;
+  l->pressed = list_at(l, y);
+}
+/* como en Windows: la opcion se elige al soltar el boton sobre ella */
+static void list_release(Surf *f, int x, int y, uint32_t button) {
+  MList *l = f == &M.sub.surf ? &M.sub : &M.top;
+  int i = list_at(l, y);
+  if (i < 0 || i != l->pressed || (button != 0x110 && button != 0x111)) return;
+  if (pickable(l, i)) list_run(l, i);
+}
 void menu_key(uint32_t sym) {
   if (!M.open) return;
-  if (sym == XKB_KEY_Escape) { menu_close(); return; }
-  if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_space) && pickable(M.hover)) { menu_run(M.hover); return; }
+  MList *l = M.sub_open && M.sub.hover >= 0 ? &M.sub : &M.top;
+  if (sym == XKB_KEY_Escape || (sym == XKB_KEY_Left && l == &M.sub)) {
+    if (l == &M.sub) sub_close(); else menu_close();
+    return;
+  }
+  if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_space || (sym == XKB_KEY_Right && l == &M.top)) && pickable(l, l->hover)) {
+    if (sym == XKB_KEY_Right && !l->items[l->hover].submenu) return;
+    list_run(l, l->hover);
+    return;
+  }
   int d = sym == XKB_KEY_Down || sym == XKB_KEY_Tab ? 1 : sym == XKB_KEY_Up || sym == XKB_KEY_ISO_Left_Tab ? -1 : 0;
   if (!d) return;
-  int i = M.hover;
-  for (int k = 0; k < M.n; k++) {
-    i = i < 0 ? (d > 0 ? 0 : M.n - 1) : (i + d + M.n) % M.n;
-    if (pickable(i)) break;
+  int i = l->hover;
+  for (int k = 0; k < l->n; k++) {
+    i = i < 0 ? (d > 0 ? 0 : l->n - 1) : (i + d + l->n) % l->n;
+    if (pickable(l, i)) break;
   }
-  if (pickable(i) && i != M.hover) { M.hover = i; surf_dirty(&M.surf); }
+  if (pickable(l, i) && i != l->hover) { l->hover = i; surf_dirty(&l->surf); if (l == &M.top) sub_close(); }
 }
 
-void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *)) {
+static void menu_open(Surf *bar, int ax, int ay, int aw, int ah, bool up, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *)) {
   menu_close();
   if (!n || !bar->ls) {
     for (int i = 0; i < n; i++) free(items[i].label);
@@ -178,24 +269,30 @@ void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *
     return;
   }
   panel("close"); /* nada de Inicio ni paneles encima del menu */
-  Ctx t = {NULL, bar->scale};
-  int w = 160, h = 8;
-  for (int i = 0; i < n; i++) {
-    if (!items[i].sep) w = MAX(w, text_width(&t, items[i].header ? F_BOLD : F_NORMAL, items[i].label) + 64 + items[i].indent * 12);
-    h += items[i].sep ? SEP_H : ITEM_H;
+  M.all = items; M.nall = n; M.fn = fn; M.data = data; M.free_data = free_data; M.open = true; M.owner = -1;
+  bool subs = false;
+  for (int i = 0; i < n; i++) subs |= items[i].submenu;
+  if (subs) list_build(&M.top, 0, 0);
+  else { /* sin submenus: todos los renglones; la sangria es solo de dibujo */
+    M.top.items = calloc((size_t)MAX(n, 1), sizeof *M.top.items);
+    M.top.map = calloc((size_t)MAX(n, 1), sizeof *M.top.map);
+    for (int i = 0; i < n; i++) { M.top.items[i] = items[i]; M.top.map[i] = i; }
+    M.top.n = n; M.top.hover = M.top.pressed = -1;
   }
-  w = MIN(w, 480);
-  M.items = items; M.n = n; M.fn = fn; M.data = data; M.free_data = free_data; M.hover = -1; M.pressed = -1; M.open = true;
-  surf_init(&M.surf);
-  M.surf.paint = menu_paint;
-  M.surf.motion = menu_motion;
-  M.surf.leave = menu_leave;
-  M.surf.press = menu_press;
-  M.surf.release = menu_release;
-  M.surf.closed = menu_done;
+  int w, h;
+  list_size(&M.top, bar->scale, &w, &h);
+  for (int i = 0; i < M.top.n; i++) if (M.top.items[i].indent) w = MIN(480, w + 12 * M.top.items[i].indent);
+  list_surf(&M.top);
   set_layer();
-  surf_popup(&M.surf, bar, ax, 0, aw, BAR_H, w, h, !S.bar_top);
+  surf_popup(&M.top.surf, bar, ax, ay, aw, ah, w, h, up);
   kb_acquire(); /* Esc y flechas */
+}
+void menu_show(Surf *bar, int ax, int aw, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *)) {
+  menu_open(bar, ax, 0, aw, BAR_H, !S.bar_top, items, n, fn, data, free_data);
+}
+/* menu en el punto del clic (iconos del escritorio) */
+void menu_show_at(Surf *parent, int x, int y, MItem *items, int n, MenuFn fn, void *data, void (*free_data)(void *)) {
+  menu_open(parent, x, y, 1, 1, false, items, n, fn, data, free_data);
 }
 
 /* ---------- acciones sobre ventanas ---------- */
@@ -373,6 +470,8 @@ static void show_desktop(void) {
 /* ---------- eventos de ventanas ---------- */
 static void t_title(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const char *t) {
   Win *w = d;
+  if (w->title && !strcmp(w->title, t)) return;
+  if (!w->title) w->chg = true;
   free(w->title);
   w->title = strdup(t);
 }
@@ -380,6 +479,7 @@ static void t_app_id(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, const c
   Win *w = d;
   if (w->app_id && !strcmp(w->app_id, id)) return;
   free(w->app_id); free(w->icon);
+  w->chg = true;
   w->app_id = strdup(id);
   w->icon = desktop_lookup(id, "Icon");
   if (!w->icon) w->icon = strdup(id);
@@ -388,6 +488,7 @@ static void t_output(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct 
 static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *a) {
   Win *w = d;
   uint32_t *s;
+  w->chg = true;
   w->max = w->min = w->active = w->full = false;
   wl_array_for_each(s, a) {
     if (*s == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) w->max = true;
@@ -408,7 +509,27 @@ static void t_state(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct w
   }
   rf_state(w);
 }
-static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) { bar_dirty_all(); }
+/* Solo cambio el titulo (terminales y navegadores lo cambian a cada rato): redibujar como mucho cada 2 s */
+static sd_event_source *title_t;
+static uint64_t title_ms;
+static uint64_t mono_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static int title_fire(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  title_t = NULL;
+  title_ms = mono_ms();
+  bar_dirty_all();
+  return 0;
+}
+static void t_done(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
+  Win *w = d;
+  uint64_t now = mono_ms();
+  if (w->chg || now - title_ms >= 2000) { w->chg = false; title_ms = now; bar_dirty_all(); return; }
+  if (!title_t) title_t = timer_after(2000 - (now - title_ms), title_fire, NULL);
+}
 static void t_closed(void *d, struct zwlr_foreign_toplevel_handle_v1 *h) {
   Win *w = d;
   if (M.open && M.data == w) menu_close();
@@ -428,6 +549,7 @@ static const struct zwlr_foreign_toplevel_handle_v1_listener WIN_EV = {t_title, 
 static void m_toplevel(void *d, struct zwlr_foreign_toplevel_manager_v1 *m, struct zwlr_foreign_toplevel_handle_v1 *h) {
   Win *w = calloc(1, sizeof *w);
   w->h = h;
+  w->chg = true;
   wl_list_insert(wins.prev, &w->link);
   nwins++;
   zwlr_foreign_toplevel_handle_v1_add_listener(h, &WIN_EV, w);
@@ -989,7 +1111,7 @@ void bars_rebuild(void) {
   wl_list_for_each(o, &G.outputs, link) if (o->bar.s) { bar_destroy(o); bar_create(o); }
 }
 void bar_destroy(Output *o) {
-  if (M.open && M.surf.out == o) menu_close();
+  if (M.open && M.top.surf.out == o) menu_close();
   surf_destroy(&o->bar);
   free(o->bar.data);
   o->bar.data = NULL;

@@ -1,10 +1,15 @@
 <?xml version="1.0"?>
 <openbox_menu>
 <menu id="root-menu" label="">
+  <menu id="desk-new" label="New">
+    <item label="Folder"><action name="Execute" command="@CFG@/panel desk new-folder"/></item>
+    <item label="Text Document"><action name="Execute" command="@CFG@/panel desk new-text"/></item>
+  </menu>
+  <separator/>
+  <item label="Display settings"><action name="Execute" command="@CFG@/bin/labwc-settings Display"/></item>
+  <item label="Personalize"><action name="Execute" command="@CFG@/bin/labwc-settings Personalization"/></item>
+  <separator/>
   <item label="Open terminal"><action name="Execute" command="sh -c 'cd ~ &amp;&amp; exec foot'"/></item>
   <item label="Task manager"><action name="Execute" command="foot -e btop"/></item>
-  <separator/>
-  <item label="Settings"><action name="Execute" command="@CFG@/bin/labwc-settings"/></item>
-  <item label="Change wallpaper"><action name="Execute" command="@CFG@/bin/labwc-settings wallpaper"/></item>
 </menu>
 </openbox_menu>

@@ -29,7 +29,7 @@
     <keybind key="XF86AudioPlay"><action name="Execute" command="playerctl play-pause"/></keybind>
     <keybind key="XF86AudioNext"><action name="Execute" command="playerctl next"/></keybind>
     <keybind key="XF86AudioPrev"><action name="Execute" command="playerctl previous"/></keybind>
-    <keybind key="W-v"><action name="Execute" command="@CFG@/clip"/></keybind>
+    <keybind key="W-v"><action name="Execute" command="@CFG@/panel clip"/></keybind>
     <!-- Win+Espacio cambia el idioma del teclado (xkb); esto solo avisa a la barra -->
     <keybind key="W-space"><action name="Execute" command="@CFG@/panel layout"/></keybind>
     <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>

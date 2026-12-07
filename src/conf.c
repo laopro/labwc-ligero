@@ -68,6 +68,8 @@ void settings_load(void) {
   S.show_desk = flag("bar", "show_desktop_button", true);
   const char *st = get("bar", "start_text"); /* vacio = sin texto; sin la clave = "Start" */
   snprintf(S.start_text, sizeof S.start_text, "%s", st ? st : "Start");
+  S.desk_icons = flag("desktop", "show_icons", true);
+  S.desk_trash = flag("desktop", "show_recycle_bin", true);
   st = get("bar", "start_icon");
   snprintf(S.start_icon, sizeof S.start_icon, "%s", st ? st : "");
   S.lock_min = num("power", "lock_minutes", 10, 0, 600);
@@ -95,7 +97,9 @@ void settings_load(void) {
   if (!old.bar_h) return; /* primera lectura: todavia no hay nada creado */
   if (old.font_px != S.font_px) fonts_reset();
   if (strcmp(old.icon_theme, S.icon_theme)) icons_reset();
-  if (old.bar_top != S.bar_top || old.bar_h != S.bar_h) bars_rebuild();
+  if (old.bar_top != S.bar_top || old.bar_h != S.bar_h) { bars_rebuild(); desk_screen(); }
+  if (old.desk_icons != S.desk_icons || old.desk_trash != S.desk_trash) desk_reload();
+  else if (old.font_px != S.font_px || old.accent != S.accent || strcmp(old.icon_theme, S.icon_theme)) desk_redraw();
   if (old.lock_min != S.lock_min || old.suspend_min != S.suspend_min || old.dim_idle != S.dim_idle) idle_reload();
   if (old.notif_top != S.notif_top || old.accent != S.accent || old.font_px != S.font_px) notify_settings_changed();
   bar_dirty_all();

@@ -36,7 +36,6 @@ static struct {
   int nclips;
 } L = {.hover = -1};
 
-#define W_APPS 460
 #define W_CLIP 560
 #define W_POWER 300
 #define PAD 10
@@ -604,6 +603,7 @@ static void open_mode(int mode) {
 }
 
 void shell_command(const char *what) {
+  if (!strncmp(what, "desk ", 5)) { desk_command(what + 5); return; }
   if (!strcmp(what, "layout")) { bar_layout_changed(); return; }
   if (!strcmp(what, "volume")) { bar_refresh_volume(); return; } /* lo avisa "osd" tras las teclas */
   if (!strncmp(what, "task ", 5)) { bar_key(what); return; }

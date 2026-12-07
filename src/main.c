@@ -389,6 +389,29 @@ void surf_popup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, in
   wl_list_insert(&G.surfs, &f->link);
 }
 
+/* submenu: popup hijo de otro popup, a la derecha del renglon (a la izquierda si no cabe) */
+void surf_subpopup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h) {
+  f->out = parent->out;
+  f->scale = parent->scale;
+  f->w = w; f->h = h;
+  f->s = wl_compositor_create_surface(G.comp);
+  wl_surface_set_user_data(f->s, f);
+  f->xs = xdg_wm_base_get_xdg_surface(G.wm, f->s);
+  xdg_surface_add_listener(f->xs, &XS_EV, f);
+  struct xdg_positioner *p = xdg_wm_base_create_positioner(G.wm);
+  xdg_positioner_set_size(p, w, h);
+  xdg_positioner_set_anchor_rect(p, ax, ay, MAX(aw, 1), MAX(ah, 1));
+  xdg_positioner_set_anchor(p, XDG_POSITIONER_ANCHOR_TOP_RIGHT);
+  xdg_positioner_set_gravity(p, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+  xdg_positioner_set_constraint_adjustment(p, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+  f->xp = xdg_surface_get_popup(f->xs, parent->xs, p);
+  xdg_positioner_destroy(p);
+  xdg_popup_add_listener(f->xp, &XP_EV, f);
+  wl_surface_commit(f->s);
+  wl_list_remove(&f->link);
+  wl_list_insert(&G.surfs, &f->link);
+}
+
 void surf_destroy(Surf *f) {
   if (G.focus == f) G.focus = NULL;
   wl_list_remove(&f->link);
@@ -435,6 +458,7 @@ static void key_dispatch(uint32_t key) {
   if (snip_open()) snip_key(sym);
   else if (launcher_open()) launcher_key(sym, u);
   else if (menu_is_open()) menu_key(sym);
+  else if (desk_key(sym, u)) {}
   else pane_key(sym, u);
 }
 static void rep_stop(void) {
@@ -452,10 +476,11 @@ static int rep_fire(sd_event_source *s, uint64_t t, void *u) {
 }
 bool kb_ctrl(void) { return xkb_st && xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0; }
 bool kb_shift(void) { return xkb_st && xkb_state_mod_name_is_active(xkb_st, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0; }
-static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {}
+static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) { desk_kfocus(s, true); }
 static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
   rep_stop();
   launcher_focus_lost(s);
+  desk_kfocus(s, false);
 }
 static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
   if (state != WL_KEYBOARD_KEY_STATE_PRESSED) { if (key == rep_key) rep_stop(); return; }
@@ -483,7 +508,7 @@ void kb_acquire(void) {
   kb_bind();
 }
 void kb_release(void) {
-  if (launcher_open() || snip_open() || pane_open() || menu_is_open()) return; /* otro lo sigue usando */
+  if (launcher_open() || snip_open() || pane_open() || menu_is_open() || desk_wants_kb()) return; /* otro lo sigue usando */
   want_kb = false;
   rep_stop();
   if (kbd) { wl_keyboard_release(kbd); kbd = NULL; }
@@ -633,6 +658,7 @@ static void global_remove(void *d, struct wl_registry *r, uint32_t name) {
     launcher_close();
     snip_close();
     bar_destroy(o);
+    desk_output_gone(o);
     if (o->wall.data) wp_viewport_destroy(o->wall.data);
     surf_destroy(&o->wall);
     wl_output_release(o->wl);
@@ -641,6 +667,7 @@ static void global_remove(void *d, struct wl_registry *r, uint32_t name) {
     wl_list_remove(&o->link);
     free(o);
     screens_changed();
+    desk_screen(); /* los iconos pasan a otra pantalla */
   }
 }
 static const struct wl_registry_listener REG_EV = {global, global_remove};
@@ -656,10 +683,35 @@ static int on_wayland(sd_event_source *s, int fd, uint32_t ev, void *u) {
   if ((ev & (EPOLLERR | EPOLLHUP)) || wl_display_dispatch(G.dpy) < 0) sd_event_exit(G.ev, wl_display_get_error(G.dpy) == EPROTO);
   return 0;
 }
+/* Tras 3 s sin dibujar nada se sueltan los buffers que labwc ya copio (lo que se ve queda en labwc):
+ * la barra, los iconos y lo que este abierto no guardan dos copias de si mismos mientras no cambian. */
+static sd_event_source *trim_t;
+static uint64_t last_draw;
+static int trim_fire(sd_event_source *s, uint64_t t, void *u) {
+  uint64_t now;
+  sd_event_now(G.ev, CLOCK_MONOTONIC, &now);
+  if (now - last_draw < 3000000) { /* se dibujo hace poco: esperar */
+    sd_event_source_set_time(s, last_draw + 3000000);
+    sd_event_source_set_enabled(s, SD_EVENT_ONESHOT);
+    return 0;
+  }
+  sd_event_source_unref(s);
+  trim_t = NULL;
+  Surf *f;
+  wl_list_for_each(f, &G.surfs, link) if (!f->dirty)
+    for (int i = 0; i < 2; i++) if (f->buf[i].b && !f->buf[i].busy) buf_free(&f->buf[i]);
+  malloc_trim(0);
+  return 0;
+}
 static int on_post(sd_event_source *s, void *u) {
   wl_display_dispatch_pending(G.dpy);
   Surf *f;
-  wl_list_for_each(f, &G.surfs, link) if (f->dirty) surf_render(f);
+  bool drew = false;
+  wl_list_for_each(f, &G.surfs, link) if (f->dirty) { surf_render(f); drew = true; }
+  if (drew) {
+    sd_event_now(G.ev, CLOCK_MONOTONIC, &last_draw);
+    if (!trim_t) trim_t = timer_after(3000, trim_fire, NULL);
+  }
   if (wl_display_flush(G.dpy) < 0 && errno != EAGAIN) sd_event_exit(G.ev, 0);
   return 0;
 }
@@ -754,6 +806,7 @@ int main(void) {
   idle_init();
   clip_init();
   screens_init();
+  desk_init();
   wl_display_roundtrip(G.dpy); /* pantallas: crea barra y fondo en cada una */
 
   sd_event_add_io(G.ev, NULL, wl_display_get_fd(G.dpy), EPOLLIN, on_wayland, NULL);

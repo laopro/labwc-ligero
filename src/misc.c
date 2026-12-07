@@ -59,6 +59,7 @@ static void wall_draw(Surf *f) {
   if (!b && (b = one_shot(1, 1, false, &px))) *px = parse_color(s);
   free(s);
   malloc_trim(0); /* devolver la memoria de decodificar la imagen */
+  desk_screen(); /* ya se sabe el tamano de la pantalla */
   if (!b) return;
   if (f->data) wp_viewport_set_destination(f->data, f->w, f->h);
   wl_surface_attach(f->s, b, 0, 0);

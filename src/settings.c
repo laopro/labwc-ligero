@@ -1106,6 +1106,9 @@ int main(int argc, char **argv) {
   gtk_range_set_value(GTK_RANGE(dm), iget("lock", "dim", 40));
   g_signal_connect(dm, "value-changed", G_CALLBACK(on_dim), NULL);
   row(b, "Lock screen dimming", "How much darker the picture looks when locked (%)", dm);
+  section(b, "Desktop");
+  sw(b, "Desktop icons", "The files in your Desktop folder", "desktop", "show_icons", TRUE, FALSE);
+  sw(b, "Recycle Bin", "Shown on the desktop", "desktop", "show_recycle_bin", TRUE, FALSE);
   section(b, "Text and icons");
   spin(b, "Taskbar text size", "In pixels (default 13)", "appearance", "font_px", 13, 10, 20, FALSE);
   theme_combo(b, "Icons", "appearance", "icon_theme", "Papirus-Dark", FALSE);

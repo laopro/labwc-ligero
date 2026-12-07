@@ -6,8 +6,8 @@ window.handle.width: 0
 window.client.padding.width: 0
 window.label.text.justify: left
 window.button.width: 46
-window.button.height: 18
-window.titlebar.padding.height: 4
+window.button.height: 26
+window.titlebar.padding.height: 0
 window.button.spacing: 0
 menu.overlap: 0
 menu.border.width: 1
