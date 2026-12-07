@@ -469,7 +469,7 @@ static void power_page(GtkWidget *b) {
 }
 
 static void update_now(void) {
-  char *cmd = g_build_filename(g_get_home_dir(), ".local/bin/labwc-ligero", NULL);
+  char *cmd = g_build_filename(g_get_home_dir(), ".local/bin/labwsex", NULL);
   const char *v[] = {"foot", "-T", "Update", "sh", "-c", "\"$0\" update; echo; printf 'Press Enter to close'; read x", cmd, NULL};
   g_spawn_async(NULL, (char **)v, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
   g_free(cmd);
@@ -1232,7 +1232,7 @@ int main(int argc, char **argv) {
   g_free(mt);
   gtk_label_set_xalign(GTK_LABEL(ml), 0);
   row(b, "Memory", NULL, ml);
-  /* version y actualizar (labwc-ligero update en una terminal) */
+  /* version y actualizar (labwsex update en una terminal) */
   char *vf = g_build_filename(g_get_user_config_dir(), "labwc", "VERSION", NULL), *vt = NULL;
   if (g_file_get_contents(vf, &vt, NULL, NULL)) g_strstrip(vt);
   g_free(vf);

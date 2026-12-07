@@ -1,17 +1,18 @@
 #!/bin/sh
-# labwc-ligero: actualizar y ver la version del escritorio
-#   labwc-ligero update      baja la ultima version de GitHub y la instala (tus ajustes se quedan)
-#   labwc-ligero version     version instalada
-#   labwc-ligero check       dice si hay una version nueva sin instalar nada
+# labwsex: actualizar y ver la version del escritorio
+#   labwsex update      baja la ultima version de GitHub y la instala (tus ajustes se quedan)
+#   labwsex version     version instalada
+#   labwsex check       dice si hay una version nueva sin instalar nada
 set -eu
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
-R=$DATA/labwc-ligero/repo
+R=$DATA/labwc-ligero/repo   # carpeta interna: se conserva el nombre viejo para no perder nada
+URL=https://github.com/laopro/labwsex
 ver() { cat "$CFG/labwc/VERSION" 2>/dev/null || echo "desconocida"; }
 need_repo() {
   [ -d "$R/.git" ] && return
   echo "No hay copia de GitHub. Instala una vez con:"
-  echo "  git clone https://github.com/laopro/labwc-ligero && sh labwc-ligero/install.sh"
+  echo "  git clone $URL && sh labwsex/install.sh"
   exit 1
 }
 case ${1:-help} in
@@ -19,6 +20,7 @@ case ${1:-help} in
     need_repo
     command -v git >/dev/null || { echo "Falta git"; exit 1; }
     echo "Version instalada: $(ver)"
+    [ "$(git -C "$R" remote get-url origin 2>/dev/null)" = "$URL" ] || git -C "$R" remote set-url origin "$URL"   # el repo se mudo
     git -C "$R" fetch --depth 1 -q origin
     head=$(git -C "$R" rev-parse HEAD)
     # al dia solo si la ultima version ademas se instalo completa (si se corto, p. ej. por la contrasena, se repite)
@@ -32,7 +34,7 @@ case ${1:-help} in
     need_repo
     git -C "$R" fetch --depth 1 -q origin
     if [ "$(git -C "$R" rev-parse HEAD)" = "$(git -C "$R" rev-parse FETCH_HEAD)" ]; then echo "Al dia ($(ver))"
-    else echo "Hay version nueva. Instala con: labwc-ligero update"; fi ;;
+    else echo "Hay version nueva. Instala con: labwsex update"; fi ;;
   version|-v|--version) ver ;;
   *) sed -n 2,5p "$0" | sed 's/^# \{0,1\}//' ;;
 esac

@@ -1,4 +1,4 @@
-# labwc-ligero
+# labwsex
 
 Escritorio estilo Windows sobre **labwc** (Wayland) pensado para computadoras con pocos recursos.
 En reposo usa unos **160 MB** en total (compositor + barra + notificaciones), sin procesos que despierten
@@ -7,8 +7,8 @@ el procesador. Todo lo demas (menus, paneles, capturas) solo existe mientras est
 ## Instalar
 
 ```sh
-git clone https://github.com/laopro/labwc-ligero
-sh labwc-ligero/install.sh          # pregunta antes de tocar el sistema
+git clone https://github.com/laopro/labwsex
+sh labwsex/install.sh          # pregunta antes de tocar el sistema
 ```
 
 Despues cierra sesion y elige **labwc**. Si no hay pantalla de inicio de sesion, el instalador ofrece
@@ -17,9 +17,9 @@ arrancarlo al entrar en tty1. La carpeta clonada se puede borrar despues.
 ## Actualizar
 
 ```sh
-labwc-ligero update     # baja lo nuevo y lo aplica al momento; tus ajustes, fondo y teclado se quedan
-labwc-ligero check      # solo dice si hay algo nuevo
-labwc-ligero version
+labwsex update     # baja lo nuevo y lo aplica al momento; tus ajustes, fondo y teclado se quedan
+labwsex check      # solo dice si hay algo nuevo
+labwsex version
 ```
 
 Tambien en **Settings > About > Check for updates**.
@@ -33,11 +33,11 @@ el codigo en C, y la barra se reinicia solo si cambio. Antes de cada actualizaci
 `~/.config/labwc-ligero-respaldo-FECHA` (se conservan los 3 ultimos).
 
 Si tienes la version vieja del `.run`, instala una vez con `git clone` como arriba (tus ajustes se respaldan)
-y desde ahi ya solo `labwc-ligero update`.
+y desde ahi ya solo `labwsex update`.
 
 ## Sin internet / un solo archivo
 
-`./make-bundle.sh` crea `dist/labwc-ligero.run`; en la otra compu: `sh labwc-ligero.run` (`--yes` sin preguntas).
+`./make-bundle.sh` crea `dist/labwsex.run`; en la otra compu: `sh labwsex.run` (`--yes` sin preguntas).
 
 ## Publicar cambios (solo el autor)
 

@@ -6,4 +6,4 @@ cd "$(dirname "$0")"
 git add -A
 if git diff --cached --quiet; then echo "No hay cambios que publicar."; exit 0; fi
 git commit -q -m "${1:-Actualizacion $(date +%Y-%m-%d)}"
-git push -q && echo "Publicado. Tus amigos ya pueden hacer: labwc-ligero update"
+git push -q && echo "Publicado. Tus amigos ya pueden hacer: labwsex update"

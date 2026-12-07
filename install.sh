@@ -1,7 +1,7 @@
 #!/bin/sh
-# labwc-ligero: lleva este escritorio estilo Windows (labwc) a otra compu, igualito.
+# labwsex: lleva este escritorio estilo Windows (labwc) a otra compu, igualito.
 # Uso: ./install.sh [--yes] [--no-packages] [--no-system] [--pixman] [--update]
-# --update: lo usa 'labwc-ligero update'; conserva tus ajustes, fondo, teclado y apps predeterminadas
+# --update: lo usa 'labwsex update'; conserva tus ajustes, fondo, teclado y apps predeterminadas
 # --pixman: compus muy viejas; dibuja con el procesador (unos 20 MB menos, mas uso de CPU con videos)
 # Deja un registro en ~/labwc-ligero-install.log
 set -u
@@ -19,9 +19,12 @@ ask()  { [ $YES = 1 ] && return 0; printf '%s [S/n] ' "$1" >&3; read -r r </dev/
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 # lo primero: el comando de actualizar nuevo. Si algo se corta despues (contrasena mal, sin internet, Ctrl+C),
-# el siguiente "labwc-ligero update" ya sabe repetir la instalacion.
+# el siguiente "labwsex update" ya sabe repetir la instalacion.
 mkdir -p "$HOME/.local/bin" "$DATA/labwc-ligero"
-cp bin/labwc-ligero "$HOME/.local/bin/labwc-ligero.new" && chmod 755 "$HOME/.local/bin/labwc-ligero.new" && mv -f "$HOME/.local/bin/labwc-ligero.new" "$HOME/.local/bin/labwc-ligero"
+cp bin/labwsex "$HOME/.local/bin/labwsex.new" && chmod 755 "$HOME/.local/bin/labwsex.new" && mv -f "$HOME/.local/bin/labwsex.new" "$HOME/.local/bin/labwsex"
+# el nombre viejo sigue funcionando; y las actualizaciones vienen del repo nuevo
+rm -f "$HOME/.local/bin/labwc-ligero"; ln -s labwsex "$HOME/.local/bin/labwc-ligero"
+[ -d "$DATA/labwc-ligero/repo/.git" ] && git -C "$DATA/labwc-ligero/repo" remote set-url origin https://github.com/laopro/labwsex 2>/dev/null || true
 rm -f "$DATA/labwc-ligero/installed"   # se vuelve a escribir solo si todo termina bien
 if command -v sudo >/dev/null; then SUDO=sudo; elif command -v doas >/dev/null; then SUDO=doas; else SUDO=; fi
 # pedir la contrasena antes de tocar nada: 3 intentos; si falla, no se instala a medias
@@ -35,7 +38,7 @@ auth() {
     else AUTH_OK=1; return 0; fi   # con su se pregunta en cada orden
     [ $i -lt 3 ] && printf '\033[1;33m!!\033[0m Contrasena incorrecta, intenta otra vez (%s de 3)\n' $((i + 1)) >&3
   done
-  die "Contrasena incorrecta. No se cambio nada importante; vuelve a correr: labwc-ligero update"
+  die "Contrasena incorrecta. No se cambio nada importante; vuelve a correr: labwsex update"
 }
 root() { auth; if [ -n "$SUDO" ]; then echo "+ $SUDO $*" >> "$LOG"; $SUDO "$@" </dev/tty 2>>"$LOG"; else su -c "$*" </dev/tty; fi; }
 
@@ -174,9 +177,9 @@ else put config/labwc/environment "$CFG/labwc/environment"; fi
 for f in themes/Win/openbox-3/*; do put "$f" "$HOME/.themes/Win/openbox-3/${f##*/}"; done
 for f in applications/*.desktop; do put "$f" "$DATA/applications/${f##*/}"; done
 [ -d extras/icons ] && { mkdir -p "$HOME/.icons"; cp -rn extras/icons/. "$HOME/.icons/"; }
-# comando para actualizar: labwc-ligero update
+# comando para actualizar: labwsex update
 mkdir -p "$HOME/.local/bin" "$DATA/labwc-ligero"
-put bin/labwc-ligero "$HOME/.local/bin/labwc-ligero"
+put bin/labwsex "$HOME/.local/bin/labwsex"
 HERE=$(pwd -P)
 if [ -d .git ]; then
   git log -1 --format='%cd (%h)' --date=format:'%Y-%m-%d %H:%M' > "$CFG/labwc/VERSION" 2>/dev/null || true
