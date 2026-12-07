@@ -362,8 +362,28 @@ static void xp_done(void *d, struct xdg_popup *p) {
   if (f->closed) f->closed(f);
 }
 static void xp_repositioned(void *d, struct xdg_popup *p, uint32_t t) {}
+static struct xdg_positioner *bar_positioner(int ax, int ay, int aw, int ah, int w, int h, bool up);
+/* mismo lugar, otro alto (una lista que se despliega); sin soporte se queda como esta y se desplaza */
+bool surf_popup_resize(Surf *f, int ax, int ay, int aw, int ah, int w, int h, bool up) {
+  if (!f->xp || xdg_popup_get_version(f->xp) < 3) return false;
+  if (w == f->w && h == f->h) return true;
+  struct xdg_positioner *p = bar_positioner(ax, ay, aw, ah, w, h, up);
+  xdg_popup_reposition(f->xp, p, 0);
+  xdg_positioner_destroy(p);
+  return true;
+}
 static const struct xdg_popup_listener XP_EV = {xp_configure, xp_done, xp_repositioned};
 
+static struct xdg_positioner *bar_positioner(int ax, int ay, int aw, int ah, int w, int h, bool up) {
+  struct xdg_positioner *p = xdg_wm_base_create_positioner(G.wm);
+  xdg_positioner_set_size(p, w, h);
+  xdg_positioner_set_anchor_rect(p, ax, ay, MAX(aw, 1), MAX(ah, 1));
+  xdg_positioner_set_anchor(p, up ? XDG_POSITIONER_ANCHOR_TOP_LEFT : XDG_POSITIONER_ANCHOR_BOTTOM_LEFT);
+  xdg_positioner_set_gravity(p, up ? XDG_POSITIONER_GRAVITY_TOP_RIGHT : XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+  xdg_positioner_set_constraint_adjustment(p, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y |
+                                                  XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+  return p;
+}
 void surf_popup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h, bool up) {
   f->out = parent->out;
   f->scale = parent->scale;
@@ -372,13 +392,7 @@ void surf_popup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, in
   wl_surface_set_user_data(f->s, f);
   f->xs = xdg_wm_base_get_xdg_surface(G.wm, f->s);
   xdg_surface_add_listener(f->xs, &XS_EV, f);
-  struct xdg_positioner *p = xdg_wm_base_create_positioner(G.wm);
-  xdg_positioner_set_size(p, w, h);
-  xdg_positioner_set_anchor_rect(p, ax, ay, MAX(aw, 1), MAX(ah, 1));
-  xdg_positioner_set_anchor(p, up ? XDG_POSITIONER_ANCHOR_TOP_LEFT : XDG_POSITIONER_ANCHOR_BOTTOM_LEFT);
-  xdg_positioner_set_gravity(p, up ? XDG_POSITIONER_GRAVITY_TOP_RIGHT : XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
-  xdg_positioner_set_constraint_adjustment(p, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y |
-                                                  XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+  struct xdg_positioner *p = bar_positioner(ax, ay, aw, ah, w, h, up);
   f->xp = xdg_surface_get_popup(f->xs, NULL, p);
   xdg_positioner_destroy(p);
   xdg_popup_add_listener(f->xp, &XP_EV, f);
@@ -519,7 +533,15 @@ void kb_release(void) {
 
 /* ---------- puntero ---------- */
 static int dir_acc;
+static uint32_t enter_serial;
+/* cambiar la forma del puntero mientras esta encima (bordes para cambiar el tamano del Inicio) */
+void surf_cursor(Surf *f, int shape) {
+  if (f->cursor == shape) return;
+  f->cursor = shape;
+  if (G.cursor_dev && G.focus == f) wp_cursor_shape_device_v1_set_shape(G.cursor_dev, enter_serial, shape ? shape : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+}
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
+  enter_serial = serial;
   G.focus = s ? wl_surface_get_user_data(s) : NULL;
   G.px = wl_fixed_to_int(x); G.py = wl_fixed_to_int(y);
   if (G.cursor_dev) wp_cursor_shape_device_v1_set_shape(G.cursor_dev, serial, G.focus && G.focus->cursor ? G.focus->cursor : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
@@ -632,7 +654,7 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
   if (IS(wl_compositor)) G.comp = BIND(wl_compositor, 4);
   else if (IS(wl_shm)) { G.shm = BIND(wl_shm, 1); wl_shm_add_listener(G.shm, &SHM_EV, NULL); }
   else if (IS(zwlr_layer_shell_v1)) G.layer = BIND(zwlr_layer_shell_v1, 4);
-  else if (IS(xdg_wm_base)) { G.wm = BIND(xdg_wm_base, 2); xdg_wm_base_add_listener(G.wm, &WM_EV, NULL); }
+  else if (IS(xdg_wm_base)) { G.wm = BIND(xdg_wm_base, 3); /* 3: un popup puede cambiar de tamano (reposition) */ xdg_wm_base_add_listener(G.wm, &WM_EV, NULL); }
   else if (IS(wp_viewporter)) G.vp = BIND(wp_viewporter, 1);
   else if (IS(zwlr_foreign_toplevel_manager_v1)) G.ftm = BIND(zwlr_foreign_toplevel_manager_v1, 3);
   else if (IS(wp_cursor_shape_manager_v1)) G.cursor = BIND(wp_cursor_shape_manager_v1, 1);

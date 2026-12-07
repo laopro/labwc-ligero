@@ -1160,7 +1160,7 @@ int main(int argc, char **argv) {
   section(b, "Start menu");
   sw(b, "Most used apps first", "Apps you open more appear at the top", "start_menu", "most_used_first", TRUE, FALSE);
   spin(b, "Apps shown", "Rows visible before scrolling", "start_menu", "rows", 10, 5, 16, FALSE);
-  spin(b, "Width", "In pixels (default 460)", "start_menu", "width", 460, 320, 900, FALSE);
+  spin(b, "Width", "App list, in pixels (default 320). Pinned tiles: drag the edge of the menu", "start_menu", "width", 320, 280, 900, FALSE);
   section(b, "Alt + Tab");
   combo(b, "Window switcher", NULL, "alttab", "style", "thumbnail", TRUE, "thumbnail", "Boxes with icon and name", "classic", "List", NULL);
   combo(b, "Show on", NULL, "alttab", "output", "focused", TRUE, "focused", "Current screen", "all", "All screens", NULL);

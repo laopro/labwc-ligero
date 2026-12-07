@@ -88,7 +88,7 @@ void settings_load(void) {
   S.clip_paste = flag("clipboard", "auto_paste", true);
   S.clip_rows = num("clipboard", "rows", 8, 4, 14);
   S.menu_rows = num("start_menu", "rows", 10, 5, 16);
-  S.menu_width = num("start_menu", "width", 460, 320, 900);
+  S.menu_width = num("start_menu", "width", 320, 280, 900); /* lista; los mosaicos anclados van aparte */
   S.menu_frequent = flag("start_menu", "most_used_first", true);
   const char *it = get("appearance", "icon_theme");
   snprintf(S.icon_theme, sizeof S.icon_theme, "%s", it ? it : "");

@@ -24,7 +24,7 @@ typedef struct {
 } Shot;
 
 static struct {
-  bool open, grabbing, drag;
+  bool open, grabbing, drag, close_menus; /* close_menus: cerrar menus cuando la imagen congelada ya se ve */
   Shot s[MAX_SHOTS];
   int n, pending, gen;
   Shot *at; /* donde se arrastra */
@@ -114,7 +114,16 @@ static void label(Ctx *c, int x, int y, int w, int h, uint32_t bg, const char *t
   int tw = text_width(c, F_NORMAL, t);
   text_draw(c, F_NORMAL, x + (w - tw) / 2, y, h, w, C_WHITE, t);
 }
+static int close_menus(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  if ((int)(intptr_t)u != P.gen || !P.open) return 0;
+  pane_close();
+  launcher_close();
+  menu_close();
+  return 0;
+}
 static void paint(Surf *f, Ctx *c) {
+  if (P.close_menus && f->data == &P.s[0]) { P.close_menus = false; timer_after(60, close_menus, (void *)(intptr_t)P.gen); } /* un cuadro despues */
   Shot *s = f->data;
   int W = f->w * f->scale, H = f->h * f->scale;
   if (s->img) pixman_image_composite32(PIXMAN_OP_SRC, s->img, NULL, c->img, 0, 0, 0, 0, 0, 0, W, H);
@@ -210,6 +219,9 @@ static bool ppm_load(Shot *s) {
 static void configured(Surf *f) { image_fit(f->data); surf_dirty(f); }
 static void closed(Surf *f) { snip_close(); }
 static void show(void) {
+  /* la foto ya se tomo con los menus/paneles abiertos (como Win+Shift+S); se cierran cuando la imagen
+   * congelada ya tapa la pantalla, asi no se ve que se cierran y vuelven a aparecer */
+  P.close_menus = true;
   int ok = 0;
   for (int i = 0; i < P.n; i++) ok += ppm_load(&P.s[i]);
   for (int i = 0; i < P.n; i++) unlink(P.s[i].path);

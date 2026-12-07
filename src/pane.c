@@ -12,9 +12,12 @@
 
 extern char **environ;
 
-enum { R_TITLE, R_TEXT, R_SLIDER, R_CHOICE, R_SEP, R_TOGGLE, R_ITEM, R_BUTTON, R_ENTRY };
+/* R_STEPS: deslizador con paradas (modo de energia);
+ * R_HEAD: renglon que despliega una lista (dispositivo de sonido); R_LINK: texto azul; R_BTNS: botones a la derecha */
+enum { R_TITLE, R_TEXT, R_SLIDER, R_CHOICE, R_SEP, R_TOGGLE, R_ITEM, R_BUTTON, R_ENTRY, R_STEPS, R_HEAD, R_LINK, R_BTNS };
 typedef struct {
   int k, id, val;
+  int x, y, w, h; /* lugar (y sin desplazar; los de abajo, desde el inicio del pie) */
   bool on, trash, muted, busy;
   char text[96], sub[160], icon[64], data[160];
 } Row;
@@ -23,9 +26,13 @@ typedef struct {
 static struct {
   bool open;
   int kind, n, hover, drag, scroll;
+  int hpart;               /* que boton de la fila esta bajo el puntero (R_BTNS) */
+  int body_h;
+  bool expand, expand_in;  /* lista de salidas / de microfonos desplegada */
+  char sel[96];            /* red Wi-Fi desplegada */
   Surf surf, *bar;
   int ax, aw, h;
-  Row r[MAXROWS];
+  Row *r; /* MAXROWS filas, solo mientras el panel esta abierto */
   char status[96];
   /* bateria */
   char bl[64];
@@ -48,34 +55,40 @@ static struct {
 static void rebuild(void);
 
 bool pane_open(void) { return P.open; }
+int pane_kind(void) { return P.open ? P.kind : 0; }
 
 /* ---------- filas ---------- */
 static int row_h(int k) {
   switch (k) {
   case R_TITLE: return 32;
-  case R_TEXT: return 24;
+  case R_TEXT: case R_LINK: return 24;
   case R_SLIDER: return 38;
-  case R_CHOICE: case R_ITEM: return 44;
+  case R_CHOICE: case R_ITEM: case R_HEAD: return 44;
   case R_TOGGLE: return 38;
-  case R_BUTTON: return 40;
+  case R_BUTTON: case R_BTNS: return 40;
   case R_ENTRY: return 44;
+  case R_STEPS: return 50;
   default: return 13;
   }
 }
-static int content_h(void) {
+/* acomoda las filas una bajo otra */
+static void lay(void) {
   int y = PAD;
-  for (int k = 0; k < P.n; k++) y += row_h(P.r[k].k);
-  return y + PAD;
-}
-static int row_y(int i) {
-  int y = PAD - P.scroll;
-  for (int k = 0; k < i; k++) y += row_h(P.r[k].k);
-  return y;
-}
-static int row_at(int y) {
   for (int i = 0; i < P.n; i++) {
+    Row *r = &P.r[i];
+    r->x = 0; r->w = PW; r->y = y; r->h = row_h(r->k);
+    y += r->h;
+  }
+  P.body_h = y + PAD;
+}
+static int content_h(void) { return P.body_h; }
+static int body_view(void) { return P.h; }
+static int row_y(int i) { return P.r[i].y - P.scroll; }
+static int row_at(int x, int y) {
+  for (int i = 0; i < P.n; i++) {
+    Row *r = &P.r[i];
     int t = row_y(i);
-    if (y >= t && y < t + row_h(P.r[i].k)) return i;
+    if (y >= t && y < t + r->h && x >= r->x && x < r->x + r->w) return i;
   }
   return -1;
 }
@@ -148,32 +161,21 @@ static void after_cmd(const char *out, int st, void *u) {
 #define PP "org.freedesktop.UPower.PowerProfiles"
 #define PP_PATH "/org/freedesktop/UPower/PowerProfiles"
 static const char *const PROF[][3] = {
-    {"power-saver", "Power saver", "Longer battery life"},
+    {"power-saver", "Best battery life", "Longer battery life"},
     {"balanced", "Balanced", "Everyday use"},
-    {"performance", "Performance", "Maximum power"},
+    {"performance", "Best performance", "Maximum power"},
 };
-static void battery_rows(void) {
-  DIR *d = opendir("/sys/class/power_supply");
+static int prof_index(void) { /* -1 sin power-profiles-daemon */
+  char *cur = NULL;
+  int k = -1;
+  if (sd_bus_get_property_string(G.sys, PP, PP_PATH, PP, "ActiveProfile", NULL, &cur) >= 0 && cur)
+    for (int i = 0; i < 3; i++) if (!strcmp(cur, PROF[i][0])) k = i;
+  free(cur);
+  return k;
+}
+static void brightness_row(bool icon) {
+  DIR *d;
   struct dirent *e;
-  bool found = false;
-  while (d && (e = readdir(d))) {
-    if (strncmp(e->d_name, "BAT", 3)) continue;
-    char dir[300];
-    snprintf(dir, sizeof dir, "/sys/class/power_supply/%s", e->d_name);
-    char *cap = line_of(dir, "capacity"), *st = line_of(dir, "status");
-    const char *es = !st ? "" : !strcmp(st, "Charging") ? "Charging" : !strcmp(st, "Discharging") ? "On battery"
-                              : !strcmp(st, "Full") ? "Full" : "Plugged in";
-    char t[96];
-    snprintf(t, sizeof t, "Battery %s%%", cap ? cap : "?");
-    add(R_TITLE, 0, t, NULL);
-    add(R_TEXT, 0, es, NULL);
-    free(cap); free(st);
-    found = true;
-    break;
-  }
-  if (d) closedir(d);
-  if (!found) add(R_TITLE, 0, "Power", NULL);
-
   if (!P.bl[0]) {
     d = opendir("/sys/class/backlight");
     while (d && (e = readdir(d))) {
@@ -187,26 +189,63 @@ static void battery_rows(void) {
     }
     if (d) closedir(d);
   }
-  if (P.bl[0]) {
+  if (!P.bl[0]) return;
+  char dir[300];
+  snprintf(dir, sizeof dir, "/sys/class/backlight/%s", P.bl);
+  char *c = line_of(dir, "brightness");
+  Row *r = add(R_SLIDER, 1, NULL, NULL);
+  r->val = c ? (int)((atol(c) * 100 + P.bl_max / 2) / P.bl_max) : 50;
+  if (icon) snprintf(r->icon, sizeof r->icon, "display-brightness-symbolic");
+  free(c);
+}
+/* como Windows 10: porcentaje, tiempo que queda, modo de energia con paradas y brillo */
+static void battery_rows(void) {
+  DIR *d = opendir("/sys/class/power_supply");
+  struct dirent *e;
+  bool found = false;
+  while (d && (e = readdir(d))) {
+    if (strncmp(e->d_name, "BAT", 3)) continue;
     char dir[300];
-    snprintf(dir, sizeof dir, "/sys/class/backlight/%s", P.bl);
-    char *c = line_of(dir, "brightness");
+    snprintf(dir, sizeof dir, "/sys/class/power_supply/%s", e->d_name);
+    char *cap = line_of(dir, "capacity"), *st = line_of(dir, "status");
+    char t[96], sub[96] = "";
+    snprintf(t, sizeof t, "%s%%", cap ? cap : "?");
+    int64_t sec = 0;
+    bool chg = st && !strcmp(st, "Charging");
+    sd_bus_get_property_trivial(G.sys, "org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.UPower.Device",
+                                chg ? "TimeToFull" : "TimeToEmpty", NULL, 'x', &sec);
+    int hh = (int)(sec / 3600), mm = (int)(sec % 3600 / 60);
+    if (st && !strcmp(st, "Full")) snprintf(sub, sizeof sub, "Fully charged");
+    else if (chg && sec > 0) { if (hh) snprintf(sub, sizeof sub, "Charging · %d h %d min until full", hh, mm); else snprintf(sub, sizeof sub, "Charging · %d min until full", mm); }
+    else if (chg) snprintf(sub, sizeof sub, "Charging");
+    else if (st && !strcmp(st, "Discharging") && sec > 0) { if (hh) snprintf(sub, sizeof sub, "%d h %d min remaining", hh, mm); else snprintf(sub, sizeof sub, "%d min remaining", mm); }
+    else snprintf(sub, sizeof sub, "%s", st && !strcmp(st, "Discharging") ? "On battery" : "Plugged in");
+    Row *r = add(R_TITLE, 0, t, NULL);
+    snprintf(r->icon, sizeof r->icon, "%s", chg ? "battery-good-charging-symbolic" : "battery-good-symbolic");
+    add(R_TEXT, 0, sub, NULL);
+    free(cap); free(st);
+    found = true;
+    break;
+  }
+  if (d) closedir(d);
+  if (!found) add(R_TITLE, 0, "Power", NULL);
+  int k = prof_index();
+  if (k >= 0) {
+    char t[96];
+    snprintf(t, sizeof t, "Power mode: %s", PROF[k][1]);
+    add(R_SEP, 0, NULL, NULL);
+    add(R_TEXT, 0, t, NULL);
+    add(R_STEPS, 10, NULL, NULL)->val = k;
+  }
+  {
+    int n0 = P.n;
     add(R_SEP, 0, NULL, NULL);
     add(R_TEXT, 0, "Brightness", NULL);
-    Row *r = add(R_SLIDER, 1, NULL, NULL);
-    r->val = c ? (int)((atol(c) * 100 + P.bl_max / 2) / P.bl_max) : 50;
-    snprintf(r->icon, sizeof r->icon, "display-brightness-symbolic");
-    free(c);
+    int n1 = P.n;
+    brightness_row(true);
+    if (P.n == n1) P.n = n0; /* sin pantalla con brillo: fuera el titulo */
   }
-
-  char *cur = NULL;
-  sd_bus_get_property_string(G.sys, PP, PP_PATH, PP, "ActiveProfile", NULL, &cur);
-  if (cur) {
-    add(R_SEP, 0, NULL, NULL);
-    add(R_TEXT, 0, "Power profile", NULL);
-    for (int i = 0; i < 3; i++) add(R_CHOICE, 10 + i, PROF[i][1], PROF[i][2])->on = !strcmp(cur, PROF[i][0]);
-    free(cur);
-  }
+  add(R_LINK, 20, "Power & sleep settings", NULL);
 }
 static void set_brightness(int pct) {
   if (!P.bl[0] || P.bl_max <= 0) return;
@@ -214,8 +253,10 @@ static void set_brightness(int pct) {
   sd_bus_call_method_async(G.sys, NULL, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
                            "org.freedesktop.login1.Session", "SetBrightness", NULL, NULL, "ssu", "backlight", P.bl, (uint32_t)v);
 }
+static void set_profile(int k) { sd_bus_set_property(G.sys, PP, PP_PATH, PP, "ActiveProfile", NULL, "s", PROF[CLAMP(k, 0, 2)][0]); }
 static void battery_act(Row *r, int part) {
-  if (r->id >= 10 && r->id < 13) sd_bus_set_property(G.sys, PP, PP_PATH, PP, "ActiveProfile", NULL, "s", PROF[r->id - 10][0]);
+  if (r->id == 10) set_profile(r->val);
+  else if (r->id == 20) { pane_close(); open_settings("Power"); return; }
   rebuild();
 }
 
@@ -233,8 +274,22 @@ static bool dnd_on(void) {
   free(p);
   return on;
 }
+typedef struct { char path[128], name[96], icon[48]; bool paired, connected; int battery; } BtDev;
+#define NM "org.freedesktop.NetworkManager"
+static bool wifi_radio(void) { /* propiedad de NetworkManager: sin abrir nmcli */
+  int on = 0;
+  sd_bus_get_property_trivial(G.sys, NM, "/org/freedesktop/NetworkManager", NM, "WirelessEnabled", NULL, 'b', &on);
+  return on;
+}
+static void wifi_query(bool rescan_sync);
+static int wifi_set_done(sd_bus_message *m, void *u, sd_bus_error *e) {
+  if (P.open && P.kind == PANE_NET) { wifi_query(false); rebuild(); }
+  return 0;
+}
+
+/* Centro de actividades: avisos y No molestar, de alto completo como Windows 10 */
 static void notif_rows(void) {
-  add(R_TITLE, 0, "Notifications", NULL);
+  Row *title = add(R_TITLE, 2, "Notifications", NULL);
   add(R_TOGGLE, 1, "Do not disturb", NULL)->on = dnd_on();
   add(R_SEP, 0, NULL, NULL);
   NoteView v[20];
@@ -247,18 +302,13 @@ static void notif_rows(void) {
     char sub[160];
     snprintf(sub, sizeof sub, "%s%s%s", app, *app && v[i].body && *v[i].body ? " · " : "", v[i].body ? v[i].body : "");
     for (char *c = sub; *c; c++) if (*c == '\n') *c = ' ';
-    Row *r = add(R_ITEM, 100 + i, v[i].summary, sub);
-    const char *ic = v[i].icon && *v[i].icon && v[i].icon[0] != '/' ? v[i].icon : "preferences-system-notifications-symbolic";
-    snprintf(r->icon, sizeof r->icon, "%s", ic);
+    Row *r = add(R_ITEM, 100 + i, v[i].summary, sub); /* sin icono: el Centro de actividades va solo con texto */
     snprintf(r->data, sizeof r->data, "%s", v[i].icon && v[i].icon[0] == '/' ? v[i].icon : v[i].entry ? v[i].entry : "");
     r->busy = v[i].icon && v[i].icon[0] == '/'; /* data es un archivo, no una app */
     shown++;
   }
   if (!shown) add(R_TEXT, 0, "No new notifications", NULL);
-  else {
-    Row *r = add(R_BUTTON, 2, "Clear all", NULL);
-    r->val = (int)top;
-  }
+  else { snprintf(title->sub, sizeof title->sub, "Clear all"); title->val = (int)top; }
 }
 static void notif_act(Row *r, int part) {
   if (r->id == 1) {
@@ -268,6 +318,7 @@ static void notif_act(Row *r, int part) {
     free(p);
     rebuild();
   } else if (r->id == 2) {
+    if (!part || !r->sub[0]) return;
     char *p = rt_file("labwc-notif-cleared");
     FILE *f = fopen(p, "we");
     if (f) { fprintf(f, "%d", r->val); fclose(f); }
@@ -312,7 +363,7 @@ static char *pactl_default(const char *what) {
 /* Salidas fisicas de las tarjetas. Una tele por HDMI no aparece como "sink" hasta cambiar el perfil
  * de la tarjeta, asi que las que no estan en el perfil activo se ofrecen aparte (como en Windows). */
 typedef struct { char card[96], port[64], label[64], tv[64], profile[96]; int prio; bool usable, active; } Out;
-static Out outs[24];
+static Out *outs; /* 24, se piden al leer las tarjetas y se sueltan al cerrar */
 static int nouts;
 /* audifonos Bluetooth: a veces quedan con el perfil apagado (sin salida) y no salian en la lista */
 typedef struct { char addr[24], desc[64]; } BtOut;
@@ -341,6 +392,7 @@ static void read_cards(void) {
   int npr = 0, sec = 0; /* 1 perfiles, 2 puertos */
   Out *o = NULL;
   nouts = nbts = 0;
+  if (!outs && !(outs = calloc(24, sizeof *outs))) { free(out); return; }
   for (char *l = out ? strtok_r(out, "\n", &sv) : NULL; l; l = strtok_r(NULL, "\n", &sv)) {
     int tabs = strspn(l, "\t");
     l += tabs;
@@ -409,58 +461,84 @@ static void use_output(const Out *o) {
   char *r = run_out(a);
   free(r);
 }
-static void sound_section(const char *title, const char *kind, const char *getdef, int slider_id, int base_id) {
+/* como Windows 10: el dispositivo arriba (clic: despliega la lista de salidas) y un solo deslizador */
+static void sound_rows(void) {
   Dev d[16];
-  int n = pactl_list(kind, d, 16);
-  char *def = pactl_default(getdef);
-  add(R_TEXT, 0, title, NULL);
+  int n = pactl_list("sinks", d, 16);
+  char *def = pactl_default("get-default-sink");
+  /* "pactl list cards" es lo mas pesado: solo con la lista abierta o si el sonido va por HDMI (nombre de la tele) */
+  if (P.expand || (def && strstr(def, "hdmi"))) read_cards();
+  else nouts = nbts = 0;
   int di = -1;
   for (int i = 0; i < n; i++) if (def && !strcmp(d[i].name, def)) di = i;
-  Row *s = add(R_SLIDER, slider_id, NULL, NULL);
-  s->val = di >= 0 ? d[di].vol : 0;
-  s->muted = di >= 0 && d[di].mute;
-  snprintf(s->icon, sizeof s->icon, "%s", base_id == 200 ? (s->muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic")
-                                                       : (s->muted ? "microphone-sensitivity-muted-symbolic" : "audio-input-microphone-symbolic"));
-  int shown = 0;
-  for (int i = 0; i < n; i++) {
-    size_t L = strlen(d[i].name);
-    if (L > 8 && !strcmp(d[i].name + L - 8, ".monitor")) continue; /* no son microfonos */
-    const char *tv = base_id == 200 ? tv_of(&d[i]) : NULL;
-    Row *r = add(R_CHOICE, base_id + i, tv ? tv : d[i].desc[0] ? d[i].desc : d[i].name, tv ? d[i].desc : NULL);
-    r->on = i == di;
-    snprintf(r->data, sizeof r->data, "%s", d[i].name);
-    shown++;
-  }
-  if (base_id == 200)
+  free(def);
+  const char *tv = di >= 0 ? tv_of(&d[di]) : NULL;
+  Row *h = add(R_HEAD, 4, di < 0 ? "No output device" : tv ? tv : d[di].desc[0] ? d[di].desc : d[di].name, NULL);
+  h->on = P.expand;
+  if (P.expand) {
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+      const char *t = tv_of(&d[i]);
+      Row *r = add(R_CHOICE, 200 + i, t ? t : d[i].desc[0] ? d[i].desc : d[i].name, t ? d[i].desc : NULL);
+      r->on = i == di;
+      snprintf(r->data, sizeof r->data, "%s", d[i].name);
+      shown++;
+    }
     for (int i = 0; i < nouts; i++) {
       Out *o = &outs[i];
       if (o->active || !o->usable || !o->profile[0]) continue;
       add(R_CHOICE, 400 + i, o->tv[0] ? o->tv : o->label, o->tv[0] ? o->label : "Click to use this output");
       shown++;
     }
-  if (base_id == 200)
     for (int i = 0; i < nbts; i++) { /* audifono conectado sin salida de audio: se ofrece igual */
       bool has = false;
       for (int k = 0; k < n; k++) if (!strncmp(d[k].name, "bluez_output.", 13) && strstr(d[k].name, bts[i].addr)) has = true;
       if (has) continue;
-      Row *r = add(R_CHOICE, 500 + i, bts[i].desc, "Bluetooth · click to use");
-      (void)r;
+      add(R_CHOICE, 500 + i, bts[i].desc, "Bluetooth · click to use");
       shown++;
     }
-  if (!shown) add(R_TEXT, 0, "No devices", NULL);
+    if (!shown) add(R_TEXT, 0, "No devices", NULL);
+    add(R_SEP, 0, NULL, NULL);
+  }
+  Row *s = add(R_SLIDER, 1, NULL, NULL);
+  s->val = di >= 0 ? d[di].vol : 0;
+  s->muted = di >= 0 && d[di].mute;
+  snprintf(s->icon, sizeof s->icon, "%s", s->muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+  /* microfono: igual, su dispositivo arriba (clic: lista) y su deslizador */
+  n = pactl_list("sources", d, 16);
+  def = pactl_default("get-default-source");
+  di = -1;
+  for (int i = 0; i < n; i++) if (def && !strcmp(d[i].name, def)) di = i;
   free(def);
-}
-static void sound_rows(void) {
-  add(R_TITLE, 0, "Sound", NULL);
-  read_cards();
-  sound_section("Output", "sinks", "get-default-sink", 1, 200);
+  bool mon = di >= 0 && strlen(d[di].name) > 8 && !strcmp(d[di].name + strlen(d[di].name) - 8, ".monitor");
   add(R_SEP, 0, NULL, NULL);
-  sound_section("Input", "sources", "get-default-source", 2, 300);
-  add(R_SEP, 0, NULL, NULL);
-  add(R_BUTTON, 3, "Volume mixer (advanced)", NULL);
+  Row *hm = add(R_HEAD, 5, di < 0 || mon ? "No microphone" : d[di].desc[0] ? d[di].desc : d[di].name, NULL);
+  hm->on = P.expand_in;
+  if (P.expand_in) {
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+      size_t L = strlen(d[i].name);
+      if (L > 8 && !strcmp(d[i].name + L - 8, ".monitor")) continue; /* no son microfonos */
+      Row *r = add(R_CHOICE, 300 + i, d[i].desc[0] ? d[i].desc : d[i].name, NULL);
+      r->on = i == di;
+      snprintf(r->data, sizeof r->data, "%s", d[i].name);
+      shown++;
+    }
+    if (!shown) add(R_TEXT, 0, "No microphones", NULL);
+    add(R_SEP, 0, NULL, NULL);
+  }
+  if (di >= 0 && !mon) {
+    Row *m = add(R_SLIDER, 2, NULL, NULL);
+    m->val = d[di].vol;
+    m->muted = d[di].mute;
+    snprintf(m->icon, sizeof m->icon, "%s", m->muted ? "microphone-sensitivity-muted-symbolic" : "audio-input-microphone-symbolic");
+  }
+  if (P.status[0]) add(R_TEXT, 0, P.status, NULL);
+  add(R_LINK, 3, "Volume mixer", NULL);
 }
 /* arrastrar manda muchos valores: solo un pactl a la vez y al final siempre el ultimo */
 static int vol_want[3] = {-1, -1, -1};
+static bool vol_unmute[3];
 static bool vol_busy[3];
 static void vol_send(int id);
 static void vol_sent(int st, void *u) {
@@ -473,8 +551,13 @@ static void vol_send(int id) {
   char pct[16];
   snprintf(pct, sizeof pct, "%d%%", vol_want[id]);
   vol_want[id] = -1;
-  const char *a[] = {"sh", "-c", "pactl set-$1-mute \"$2\" 0; exec pactl set-$1-volume \"$2\" \"$3\"", "sh", id == 1 ? "sink" : "source",
-                     id == 1 ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", pct, NULL};
+  /* un solo pactl por paso; el silencio se quita aparte y solo si estaba puesto */
+  if (vol_unmute[id]) {
+    vol_unmute[id] = false;
+    const char *u[] = {"pactl", id == 1 ? "set-sink-mute" : "set-source-mute", id == 1 ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", "0", NULL};
+    spawn(u, -1);
+  }
+  const char *a[] = {"pactl", id == 1 ? "set-sink-volume" : "set-source-volume", id == 1 ? "@DEFAULT_SINK@" : "@DEFAULT_SOURCE@", pct, NULL};
   pid_t p = spawn(a, -1);
   if (p <= 0) return;
   vol_busy[id] = true;
@@ -509,16 +592,23 @@ static void sound_act(Row *r, int part) {
     rebuild();
   } else if (r->id == 3) {
     open_mixer();
+  } else if (r->id == 4 || r->id == 5) {
+    if (r->id == 4) P.expand = !P.expand;
+    else P.expand_in = !P.expand_in;
+    rebuild();
   } else if (r->id >= 500 && r->id - 500 < nbts) {
+    P.expand = false;
     snprintf(P.status, sizeof P.status, "Connecting audio...");
     surf_dirty(&P.surf);
     bt_audio_use(bts[r->id - 500].addr, bt_audio_done);
   } else if (r->id >= 400 && r->id - 400 < nouts) {
     Out o = outs[r->id - 400];
+    P.expand = false;
     use_output(&o);
     bar_refresh_volume();
     rebuild();
   } else if (r->id >= 200 && r->id < 400 && r->data[0]) {
+    P.expand = P.expand_in = false;
     const char *a[] = {"pactl", r->id < 300 ? "set-default-sink" : "set-default-source", r->data, NULL};
     char *o = run_out(a);
     free(o);
@@ -528,7 +618,6 @@ static void sound_act(Row *r, int part) {
 }
 
 /* ================= Bluetooth (BlueZ por D-Bus) ================= */
-typedef struct { char path[128], name[96], icon[48]; bool paired, connected; int battery; } BtDev;
 static int bt_read(BtDev *dv, int max, bool *powered) {
   sd_bus_message *m = NULL;
   int n = 0;
@@ -720,79 +809,132 @@ static void bt_act(Row *r, int part) {
   }
 }
 
-/* ================= Wi-Fi (nmcli) ================= */
+/* ================= Wi-Fi (NetworkManager por D-Bus: abrir el panel no lanza ningun proceso) ================= */
 typedef struct { char ssid[96]; int signal; bool use, secured; } Net;
 static bool wifi_on;
-static char *wifi_nets, *wifi_known;
-static void wifi_query(bool rescan_sync) {
-  const char *r[] = {"env", "LC_ALL=C", "nmcli", "radio", "wifi", NULL};
-  char *o = run_out(r);
-  wifi_on = o && !strncmp(o, "enabled", 7);
-  free(o);
-  const char *l[] = {"env", "LC_ALL=C", "nmcli", "--escape", "no", "-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", rescan_sync ? "auto" : "no", NULL};
-  free(wifi_nets);
-  wifi_nets = run_out(l);
-  const char *k[] = {"env", "LC_ALL=C", "nmcli", "--escape", "no", "-t", "-f", "TYPE,NAME", "connection", "show", NULL};
-  free(wifi_known);
-  wifi_known = run_out(k);
+static char *wifi_known;    /* "nmcli connection show": solo al desplegar una red (para Olvidar / reconectar) */
+static Net *wnets;          /* redes visibles, sin repetir, la conectada primero y luego por senal */
+static int nwnets;
+static char wdev[128];      /* dispositivo Wi-Fi */
+static sd_event_source *wscan;
+static void wifi_query(bool unused) {
+  wifi_on = wifi_radio();
+  free(wnets); wnets = NULL; nwnets = 0;
+  wdev[0] = 0;
+  sd_bus_message *m = NULL;
+  if (!wifi_on || sd_bus_call_method(G.sys, NM, "/org/freedesktop/NetworkManager", NM, "GetDevices", NULL, &m, "") < 0) return;
+  const char *dp;
+  sd_bus_message_enter_container(m, 'a', "o");
+  while (!wdev[0] && sd_bus_message_read(m, "o", &dp) > 0) {
+    uint32_t type = 0;
+    sd_bus_get_property_trivial(G.sys, NM, dp, NM ".Device", "DeviceType", NULL, 'u', &type);
+    if (type == 2) snprintf(wdev, sizeof wdev, "%s", dp); /* 2 = Wi-Fi */
+  }
+  sd_bus_message_unref(m);
+  m = NULL;
+  if (!wdev[0]) return;
+  char *active = NULL; /* es una ruta de objeto ("o"), no un texto: se lee aparte */
+  sd_bus_message *am = NULL;
+  const char *ao = NULL;
+  if (sd_bus_get_property(G.sys, NM, wdev, NM ".Device.Wireless", "ActiveAccessPoint", NULL, &am, "o") >= 0 && sd_bus_message_read(am, "o", &ao) > 0)
+    active = strdup(ao);
+  sd_bus_message_unref(am);
+  if (sd_bus_call_method(G.sys, NM, wdev, NM ".Device.Wireless", "GetAllAccessPoints", NULL, &m, "") < 0) { free(active); return; }
+  wnets = calloc(40, sizeof *wnets);
+  const char *ap;
+  sd_bus_message_enter_container(m, 'a', "o");
+  while (wnets && sd_bus_message_read(m, "o", &ap) > 0) {
+    sd_bus_message *r = NULL;
+    if (sd_bus_call_method(G.sys, NM, ap, "org.freedesktop.DBus.Properties", "GetAll", NULL, &r, "s", NM ".AccessPoint") < 0) continue;
+    char ssid[96] = "";
+    int strength = 0;
+    uint32_t fl = 0, wpa = 0, rsn = 0;
+    sd_bus_message_enter_container(r, 'a', "{sv}");
+    while (sd_bus_message_enter_container(r, 'e', "sv") > 0) {
+      const char *k;
+      sd_bus_message_read(r, "s", &k);
+      if (!strcmp(k, "Ssid")) {
+        const void *b; size_t n = 0;
+        sd_bus_message_enter_container(r, 'v', "ay");
+        if (sd_bus_message_read_array(r, 'y', &b, &n) >= 0) snprintf(ssid, sizeof ssid, "%.*s", (int)MIN(n, sizeof ssid - 1), (const char *)b);
+        sd_bus_message_exit_container(r);
+      } else if (!strcmp(k, "Strength")) { uint8_t y = 0; sd_bus_message_read(r, "v", "y", &y); strength = y; }
+      else if (!strcmp(k, "Flags")) sd_bus_message_read(r, "v", "u", &fl);
+      else if (!strcmp(k, "WpaFlags")) sd_bus_message_read(r, "v", "u", &wpa);
+      else if (!strcmp(k, "RsnFlags")) sd_bus_message_read(r, "v", "u", &rsn);
+      else sd_bus_message_skip(r, "v");
+      sd_bus_message_exit_container(r);
+    }
+    sd_bus_message_unref(r);
+    if (!ssid[0]) continue; /* red oculta */
+    bool use = active && !strcmp(active, ap);
+    int j;
+    for (j = 0; j < nwnets && strcmp(wnets[j].ssid, ssid); j++);
+    if (j == nwnets) { if (nwnets == 40) continue; snprintf(wnets[nwnets++].ssid, sizeof wnets->ssid, "%s", ssid); }
+    if (use || strength > wnets[j].signal) wnets[j].signal = strength;
+    wnets[j].use |= use;
+    wnets[j].secured |= (fl & 1) || wpa || rsn;
+  }
+  sd_bus_message_unref(m);
+  free(active);
+  for (int i = 0; i < nwnets; i++) /* en uso primero, luego por senal */
+    for (int j = i + 1; j < nwnets; j++)
+      if (wnets[j].use > wnets[i].use || (wnets[j].use == wnets[i].use && wnets[j].signal > wnets[i].signal)) { Net t = wnets[i]; wnets[i] = wnets[j]; wnets[j] = t; }
 }
 static bool is_known(const char *ssid) {
-  if (!wifi_known) return false;
+  if (!wifi_known) {
+    const char *k[] = {"env", "LC_ALL=C", "nmcli", "--escape", "no", "-t", "-f", "TYPE,NAME", "connection", "show", NULL};
+    wifi_known = run_out(k);
+    if (!wifi_known) wifi_known = strdup("");
+  }
   char want[128];
   snprintf(want, sizeof want, "802-11-wireless:%s\n", ssid);
   return strstr(wifi_known, want) != NULL;
+}
+/* busqueda nueva en segundo plano; la lista se vuelve a leer cuando NetworkManager ya tiene resultados */
+static int wifi_scanned(sd_event_source *s, uint64_t t, void *u) {
+  sd_event_source_unref(s);
+  wscan = NULL;
+  if (P.open && P.kind == PANE_NET) { wifi_query(false); rebuild(); }
+  return 0;
+}
+static void wifi_scan(void) {
+  if (!wdev[0] || wscan) return;
+  sd_bus_call_method_async(G.sys, NULL, NM, wdev, NM ".Device.Wireless", "RequestScan", NULL, NULL, "a{sv}", 0);
+  wscan = timer_after(3500, wifi_scanned, NULL);
 }
 static void wifi_rows(void) {
   add(R_TOGGLE, 1, "Wi-Fi", NULL)->on = wifi_on;
   if (P.status[0]) add(R_TEXT, 0, P.status, NULL);
   add(R_SEP, 0, NULL, NULL);
-  if (!wifi_on) { add(R_TEXT, 0, "Wi-Fi is off", NULL); return; }
-  Net nets[40];
-  int n = 0;
-  char *copy = wifi_nets ? strdup(wifi_nets) : NULL;
-  for (char *l = copy ? strtok(copy, "\n") : NULL; l && n < 40; l = strtok(NULL, "\n")) {
-    char *f[4] = {0};
-    char *p = l;
-    for (int i = 0; i < 3 && p; i++) { f[i] = p; p = strchr(p, ':'); if (p) *p++ = 0; }
-    f[3] = p;
-    if (!f[3] || !*f[3]) continue;
-    int j;
-    for (j = 0; j < n && strcmp(nets[j].ssid, f[3]); j++);
-    bool use = *f[0] == '*';
-    if (j == n) { memset(&nets[n], 0, sizeof nets[n]); snprintf(nets[n].ssid, sizeof nets[n].ssid, "%s", f[3]); n++; }
-    if (use || !nets[j].signal) { nets[j].use = use; nets[j].signal = atoi(f[1]); nets[j].secured = *f[2] && strcmp(f[2], "--"); }
-  }
-  free(copy);
-  /* en uso primero, luego por senal */
-  for (int i = 0; i < n; i++)
-    for (int j = i + 1; j < n; j++)
-      if (nets[j].use > nets[i].use || (nets[j].use == nets[i].use && nets[j].signal > nets[i].signal)) { Net t = nets[i]; nets[i] = nets[j]; nets[j] = t; }
+  if (!wifi_on) { add(R_TEXT, 0, "Wi-Fi is turned off", NULL); return; }
+  Net *nets = wnets;
+  int n = nwnets;
   for (int i = 0; i < n; i++) {
-    bool k = is_known(nets[i].ssid);
+    bool open_ = P.sel[0] && !strcmp(P.sel, nets[i].ssid), k = open_ && is_known(nets[i].ssid);
     const char *lvl = nets[i].signal > 75 ? "excellent" : nets[i].signal > 50 ? "good" : nets[i].signal > 25 ? "ok" : "weak";
-    char sub[96];
-    snprintf(sub, sizeof sub, "%s · %d%%", nets[i].use ? "Connected · click to disconnect" : k ? "Saved" : nets[i].secured ? "Secured" : "Open", nets[i].signal);
+    const char *sub = nets[i].use ? (nets[i].secured ? "Connected, secured" : "Connected") : nets[i].secured ? "Secured" : "Open";
     Row *r = add(R_ITEM, 100 + i, nets[i].ssid, sub);
-    r->on = nets[i].use;
-    r->trash = k;
+    r->on = nets[i].use || open_;
     r->val = nets[i].use | k << 1 | nets[i].secured << 2;
     snprintf(r->icon, sizeof r->icon, "network-wireless-signal-%s-symbolic", lvl);
     snprintf(r->data, sizeof r->data, "%s", nets[i].ssid);
+    if (!open_) continue;
+    /* desplegada como en Windows 10: botones a la derecha, o la clave si hace falta */
     if (P.asking[0] && !strcmp(P.asking, nets[i].ssid)) {
+      add(R_TEXT, 0, "Enter the network security key", NULL);
       Row *e = add(R_ENTRY, 3, NULL, NULL);
       snprintf(e->data, sizeof e->data, "%s", nets[i].ssid);
+      continue;
     }
+    Row *b = add(R_BTNS, 6, nets[i].use ? "Disconnect" : "Connect", k ? "Forget" : NULL);
+    b->val = r->val;
+    snprintf(b->data, sizeof b->data, "%s", nets[i].ssid);
   }
   if (!n) add(R_TEXT, 0, "No networks", NULL);
-  add(R_BUTTON, 2, "Search for networks", NULL);
-}
-static void wifi_refresh_done(const char *out, int st, void *u) {
-  if (!P.open || P.kind != PANE_NET) return;
-  wifi_query(false);
-  if (!strcmp(P.status, "Searching for networks...")) P.status[0] = 0;
-  rebuild();
 }
 static void wifi_after(const char *out, int st, void *u) {
+  free(wifi_known); wifi_known = NULL; /* pudo cambiar (olvidar, conectar a una nueva) */
   wifi_query(false);
   after_cmd(out, st, u);
 }
@@ -800,13 +942,22 @@ static void wifi_cmd_refresh(const char *const argv[], const char *busy, const c
   say(busy);
   capture(argv, wifi_after, (void *)ok);
 }
+static void wifi_kb_off(void) { /* el teclado vuelve a la app (solo se toma para escribir la clave) */
+  if (!P.kb) return;
+  P.kb = false;
+  if (P.bar && P.bar->ls) {
+    zwlr_layer_surface_v1_set_keyboard_interactivity(P.bar->ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    wl_surface_commit(P.bar->s);
+  }
+  kb_acquire(); /* Esc sigue cerrando el panel */
+}
 static void wifi_send(void) {
   if (!P.asking[0]) return;
   const char *a[] = {"nmcli", "device", "wifi", "connect", P.asking, "password", P.pw, NULL};
   wifi_cmd_refresh(a, "Connecting...", "Connected");
   P.asking[0] = 0;
   explicit_bzero(P.pw, sizeof P.pw);
-  if (P.kb) { kb_release(); P.kb = false; if (P.bar && P.bar->ls) { zwlr_layer_surface_v1_set_keyboard_interactivity(P.bar->ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE); wl_surface_commit(P.bar->s); } }
+  wifi_kb_off();
 }
 static void wifi_ask(const char *ssid) {
   snprintf(P.asking, sizeof P.asking, "%s", ssid);
@@ -821,19 +972,17 @@ static void wifi_ask(const char *ssid) {
   rebuild();
 }
 static void wifi_act(Row *r, int part) {
-  if (r->id == 1) {
-    const char *a[] = {"nmcli", "radio", "wifi", r->on ? "off" : "on", NULL};
-    wifi_cmd_refresh(a, r->on ? "Turning off..." : "Turning on...", "");
-  } else if (r->id == 2) {
-    const char *a[] = {"nmcli", "device", "wifi", "rescan", NULL};
-    say("Searching for networks...");
-    capture(a, wifi_refresh_done, NULL);
+  if (r->id == 1) { /* encender/apagar por D-Bus, sin nmcli */
+    r->on = !r->on;
+    surf_dirty(&P.surf);
+    sd_bus_call_method_async(G.sys, NULL, NM, "/org/freedesktop/NetworkManager", "org.freedesktop.DBus.Properties", "Set", wifi_set_done, NULL,
+                             "ssv", NM, "WirelessEnabled", "b", (int)r->on);
   } else if (r->id == 3) {
     if (part == 1) wifi_send();
     else if (part == 2) { P.show_pw = !P.show_pw; rebuild(); }
-  } else if (r->id >= 100) {
+  } else if (r->id == 6) {
     int f = r->val;
-    if (part == 1 && r->trash) {
+    if (part == 2) {
       const char *a[] = {"nmcli", "connection", "delete", "id", r->data, NULL};
       wifi_cmd_refresh(a, "Forgetting...", "Network forgotten");
     } else if (f & 1) {
@@ -847,14 +996,61 @@ static void wifi_act(Row *r, int part) {
       const char *a[] = {"nmcli", "device", "wifi", "connect", r->data, NULL};
       wifi_cmd_refresh(a, "Connecting...", "Connected");
     }
+  } else if (r->id >= 100) { /* clic en una red: se despliega (otro clic la pliega) */
+    bool same = P.sel[0] && !strcmp(P.sel, r->data);
+    snprintf(P.sel, sizeof P.sel, "%s", same ? "" : r->data);
+    if (P.asking[0] && strcmp(P.asking, P.sel)) { P.asking[0] = 0; explicit_bzero(P.pw, sizeof P.pw); wifi_kb_off(); }
+    rebuild();
+  }
+}
+static void act(Row *r, int part);
+static void slide_to(int i, int x);
+static int slider_x0(Row *r);
+static int slider_w(Row *r);
+static bool can_focus(Row *r) {
+  return !(r->k == R_TEXT || r->k == R_SEP || r->k == R_ENTRY || (r->k == R_TITLE && !r->sub[0]));
+}
+/* teclado como Windows: flechas/Tab recorren, Enter o espacio activan, izquierda/derecha mueven deslizadores */
+static void pane_nav(uint32_t sym) {
+  int n = P.n, i = P.hover;
+  if (!n) return;
+  if (sym == XKB_KEY_Down || sym == XKB_KEY_Tab || sym == XKB_KEY_Up || sym == XKB_KEY_ISO_Left_Tab) {
+    int d = sym == XKB_KEY_Up || sym == XKB_KEY_ISO_Left_Tab || (sym == XKB_KEY_Tab && kb_shift()) ? -1 : 1;
+    for (int k = 0; k < n; k++) {
+      i = i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n;
+      if (can_focus(&P.r[i])) break;
+    }
+    P.hover = i;
+    Row *r = &P.r[i];
+    P.hpart = r->k == R_BTNS || r->k == R_TITLE ? 1 : 0;
+    { /* que se vea */
+      int y = r->y - P.scroll;
+      if (y < 0) P.scroll = r->y;
+      else if (y + r->h > body_view()) P.scroll = r->y + r->h - body_view();
+    }
+    surf_dirty(&P.surf);
+    return;
+  }
+  if (i < 0 || i >= n) return;
+  Row *r = &P.r[i];
+  if (sym == XKB_KEY_Left || sym == XKB_KEY_Right) {
+    int d = sym == XKB_KEY_Right ? 1 : -1;
+    if (r->k == R_STEPS) { int v = CLAMP(r->val + d, 0, 2); if (v != r->val) { r->val = v; act(r, 0); } }
+    else if (r->k == R_SLIDER) slide_to(i, slider_x0(r) + slider_w(r) * CLAMP(r->val + d * 5, 0, 100) / 100 + (d > 0));
+    else if (r->k == R_BTNS && r->sub[0]) { P.hpart = d < 0 ? 2 : 1; surf_dirty(&P.surf); }
+    return;
+  }
+  if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_space) {
+    if (r->k == R_SLIDER) act(r, 1); /* Enter en el volumen: silenciar */
+    else if (r->k != R_STEPS) act(r, r->k == R_BTNS || r->k == R_TITLE ? MAX(P.hpart, 1) : 0);
   }
 }
 void pane_key(uint32_t sym, const char *utf8) {
   if (!P.open) return;
-  if (!P.asking[0]) { if (sym == XKB_KEY_Escape) pane_close(); return; }
+  if (!P.asking[0]) { if (sym == XKB_KEY_Escape) pane_close(); else pane_nav(sym); return; }
   size_t n = strlen(P.pw);
   if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) { wifi_send(); return; }
-  if (sym == XKB_KEY_Escape) { P.asking[0] = 0; P.pw[0] = 0; rebuild(); return; }
+  if (sym == XKB_KEY_Escape) { P.asking[0] = 0; explicit_bzero(P.pw, sizeof P.pw); wifi_kb_off(); rebuild(); return; }
   if (sym == XKB_KEY_BackSpace) {
     while (n > 0 && (P.pw[n - 1] & 0xc0) == 0x80) n--; /* borrar el caracter completo */
     if (n > 0) n--;
@@ -892,11 +1088,53 @@ static void pane_paint(Surf *f, Ctx *c) {
   else fill(c, 0, 0, f->w, 1, C_BORDER);
   for (int i = 0; i < P.n; i++) {
     Row *r = &P.r[i];
-    int y = row_y(i), h = row_h(r->k), w = f->w - 2 * PAD;
+    int y = row_y(i), h = r->h, w = f->w - 2 * PAD;
     if (y + h < 0 || y > f->h) continue;
     bool hot = i == P.hover;
     switch (r->k) {
-    case R_TITLE: text_draw(c, F_BOLD, PAD, y, h, w, C_FG, r->text); break;
+    case R_TITLE: {
+      int tx = PAD;
+      if (r->icon[0]) { draw_icon(c, r->icon, PAD, y + (h - 20) / 2, 20); tx += 28; }
+      text_draw(c, F_BOLD, tx, y, h, w - (tx - PAD) - 70, C_FG, r->text);
+      if (r->sub[0]) { /* enlace a la derecha ("Clear all") */
+        int lw = text_width(c, F_NORMAL, r->sub);
+        text_draw(c, F_NORMAL, PW - PAD - lw, y, h, lw, hot ? C_FG : C_ACCENT_HI, r->sub);
+      }
+      break;
+    }
+    case R_LINK: text_draw(c, F_NORMAL, PAD, y, h, w, hot ? C_FG : C_ACCENT_HI, r->text); break;
+    case R_HEAD: { /* dispositivo de sonido: clic despliega la lista, con flecha como en Windows 10 */
+      if (hot) fill(c, PAD - 6, y + 2, w + 12, h - 4, C_HOVER);
+      text_draw(c, F_NORMAL, PAD, y, h, w - 24, C_FG, r->text);
+      for (int k = 0; k < 5; k++) { /* flecha de 9 px: hacia arriba desplegado, hacia abajo plegado */
+        int yy = y + h / 2 + (r->on ? 2 - k : k - 2);
+        fill(c, PW - PAD - 10 + k, yy, 1, 1, C_FG);
+        fill(c, PW - PAD - 2 - k, yy, 1, 1, C_FG);
+      }
+      break;
+    }
+    case R_BTNS: { /* botones a la derecha: el principal con color */
+      int bw = MAX(96, text_width(c, F_NORMAL, r->text) + 28), bx = PW - PAD - bw;
+      fill(c, bx, y + 4, bw, h - 8, P.hover == i && P.hpart == 1 ? C_ACCENT_HI : C_ACCENT);
+      text_draw(c, F_NORMAL, bx + (bw - text_width(c, F_NORMAL, r->text)) / 2, y + 4, h - 8, bw, C_WHITE, r->text);
+      if (r->sub[0]) {
+        int sw = MAX(96, text_width(c, F_NORMAL, r->sub) + 28), sx = bx - 8 - sw;
+        fill(c, sx, y + 4, sw, h - 8, P.hover == i && P.hpart == 2 ? C_BTN_LINE : C_BTN);
+        text_draw(c, F_NORMAL, sx + (sw - text_width(c, F_NORMAL, r->sub)) / 2, y + 4, h - 8, sw, C_FG, r->sub);
+      }
+      break;
+    }
+    case R_STEPS: { /* modo de energia: 3 paradas, como el deslizador de Windows 10 */
+      int x0 = PAD + 6, sw = PW - 2 * PAD - 12, cy = y + 14, fx = x0 + sw * r->val / 2;
+      fill(c, x0, cy - 1, sw, 2, 0xff999999);
+      fill(c, x0, cy - 1, fx - x0, 2, C_ACCENT);
+      for (int k = 0; k < 3; k++) fill(c, x0 + sw * k / 2 - (k == 2), cy + 6, 1, 5, 0xff999999);
+      fill_round(c, fx - 4, cy - 12, 8, 24, 4, i == P.drag ? C_WHITE : C_ACCENT);
+      text_draw(c, F_NORMAL, PAD, y + 28, 20, w / 2, C_DIM, "Best battery life");
+      int lw = text_width(c, F_NORMAL, "Best performance");
+      text_draw(c, F_NORMAL, PW - PAD - lw, y + 28, 20, lw, C_DIM, "Best performance");
+      break;
+    }
     case R_TEXT: text_draw(c, F_NORMAL, PAD, y, h, w, C_DIM, r->text); break;
     case R_SEP: fill(c, PAD, y + h / 2, w, 1, C_BORDER); break;
     case R_TOGGLE:
@@ -929,10 +1167,10 @@ static void pane_paint(Surf *f, Ctx *c) {
     case R_ITEM: {
       if (hot) fill_round(c, PAD - 6, y + 2, w + 12, h - 4, 0, C_HOVER);
       if (r->on) fill(c, PAD - 6, y + 10, 3, h - 20, C_ACCENT);
-      draw_icon(c, r->icon, PAD + 2, y + (h - 20) / 2, 20);
-      int tw = w - 32 - (r->trash ? 28 : 0);
-      text_draw(c, r->on ? F_BOLD : F_NORMAL, PAD + 32, y + 4, 20, tw, C_FG, r->text);
-      text_draw(c, F_NORMAL, PAD + 32, y + 22, 18, tw, C_DIM, r->sub);
+      int ix = r->icon[0] ? 32 : 4, tw = w - ix - (r->trash ? 28 : 0);
+      if (r->icon[0]) draw_icon(c, r->icon, PAD + 2, y + (h - 20) / 2, 20);
+      text_draw(c, r->on ? F_BOLD : F_NORMAL, PAD + ix, y + 4, 20, tw, C_FG, r->text);
+      text_draw(c, F_NORMAL, PAD + ix, y + 22, 18, tw, C_DIM, r->sub);
       if (r->trash) text_draw(c, F_NORMAL, PW - PAD - 18, y, h, 20, hot ? C_FG : C_DIM, "×");
       break;
     }
@@ -971,26 +1209,46 @@ static void act(Row *r, int part) {
   case PANE_NET: wifi_act(r, part); break;
   }
 }
+/* que parte de la fila: 1 = boton principal / enlace / icono, 2 = boton secundario */
+static int part_at(Row *r, int x) {
+  if (r->k == R_BTNS) {
+    int bw = MAX(96, (int)strlen(r->text) * 7 + 28), bx = PW - PAD - bw; /* aprox. al ancho dibujado */
+    if (x >= bx) return 1;
+    if (r->sub[0] && x >= bx - 8 - MAX(96, (int)strlen(r->sub) * 7 + 28)) return 2;
+    return 0;
+  }
+  if (r->k == R_TITLE) return r->sub[0] && x > PW - PAD - 90 ? 1 : 0;
+  if (r->k == R_SLIDER) return r->icon[0] && x < PAD + 24 ? 1 : 0;
+  return 0;
+}
 static void slide_to(int i, int x) {
   Row *r = &P.r[i];
-  int v = CLAMP((x - slider_x0(r)) * 100 / MAX(1, slider_w(r)), P.kind == PANE_BAT ? 1 : 0, 100);
+  if (r->k == R_STEPS) {
+    int v = CLAMP(((x - PAD - 6) * 2 + (PW - 2 * PAD - 12) / 2) / MAX(1, PW - 2 * PAD - 12), 0, 2);
+    if (v != r->val) { r->val = v; surf_dirty(&P.surf); }
+    return;
+  }
+  int v = CLAMP((x - slider_x0(r)) * 100 / MAX(1, slider_w(r)), P.kind == PANE_VOL ? 0 : 1, 100);
   if (v == r->val) return;
   r->val = v;
+  if (r->muted && r->id < 3) vol_unmute[r->id] = true;
   r->muted = false;
-  if (P.kind == PANE_BAT) set_brightness(v);
-  else if (P.kind == PANE_VOL) sound_set(r->id, v);
+  if (P.kind == PANE_VOL) sound_set(r->id, v);
+  else set_brightness(v);
   surf_dirty(&P.surf);
 }
 static void pane_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) {
-  int i = row_at(y);
+  int i = row_at(x, y);
   if (i < 0) return;
   Row *r = &P.r[i];
+  int part = part_at(r, x);
   switch (r->k) {
   case R_SLIDER:
-    if (r->icon[0] && x < PAD + 24) { act(r, 1); return; } /* icono: silenciar */
+    if (part) { act(r, 1); return; } /* icono: silenciar */
     P.drag = i;
     slide_to(i, x);
     break;
+  case R_STEPS: P.drag = i; slide_to(i, x); break;
   case R_ITEM: act(r, r->trash && x > PW - PAD - 28 ? 1 : 0); break;
   case R_ENTRY: {
     int bw = 78, ew = PW - 2 * PAD - bw - 8 - 30;
@@ -998,41 +1256,45 @@ static void pane_press(Surf *f, int x, int y, uint32_t button, uint32_t serial) 
     else if (x > PAD + ew) act(r, 2);
     break;
   }
-  case R_CHOICE: case R_TOGGLE: case R_BUTTON: act(r, 0); break;
+  case R_BTNS: case R_TITLE: if (part) act(r, part); break;
+  case R_CHOICE: case R_TOGGLE: case R_BUTTON: case R_HEAD: case R_LINK: act(r, 0); break;
   }
 }
 static void pane_release(Surf *f, int x, int y, uint32_t button) {
-  if (P.drag >= 0) {
-    P.drag = -1;
-    if (P.kind == PANE_VOL) bar_refresh_volume();
-    surf_dirty(f);
-  }
+  if (P.drag < 0) return;
+  Row *r = &P.r[P.drag];
+  P.drag = -1;
+  if (r->k == R_STEPS) { act(r, 0); return; } /* el modo se cambia al soltar: un solo aviso a D-Bus */
+  if (P.kind == PANE_VOL) bar_refresh_volume();
+  surf_dirty(f);
 }
 static void pane_motion(Surf *f, int x, int y) {
   if (P.drag >= 0) { slide_to(P.drag, x); return; }
-  int i = row_at(y);
+  int i = row_at(x, y), part = 0;
   if (i >= 0) {
-    int k = P.r[i].k;
-    if (k == R_TITLE || k == R_TEXT || k == R_SEP || k == R_ENTRY) i = -1;
-    else if (k == R_SLIDER && !(P.r[i].icon[0] && x < PAD + 24)) i = -1;
+    Row *r = &P.r[i];
+    part = part_at(r, x);
+    int k = r->k;
+    if (k == R_TEXT || k == R_SEP || k == R_ENTRY || k == R_STEPS) i = -1;
+    else if ((k == R_SLIDER || k == R_BTNS || k == R_TITLE) && !part) i = -1;
   }
-  if (i != P.hover) { P.hover = i; surf_dirty(f); }
+  if (i != P.hover || part != P.hpart) { P.hover = i; P.hpart = part; surf_dirty(f); }
 }
 static void pane_leave(Surf *f) {
   P.drag = -1;
   if (P.hover >= 0) { P.hover = -1; surf_dirty(f); }
 }
 static void pane_scroll(Surf *f, int x, int y, int dir) {
-  int i = row_at(y);
+  int i = row_at(x, y);
   if (i >= 0 && P.r[i].k == R_SLIDER) { /* rueda sobre un slider: cambia el valor */
     Row *r = &P.r[i];
-    r->val = CLAMP(r->val - dir * 5, P.kind == PANE_BAT ? 1 : 0, 100);
-    if (P.kind == PANE_BAT) set_brightness(r->val);
-    else if (P.kind == PANE_VOL) { r->muted = false; sound_set(r->id, r->val); }
+    r->val = CLAMP(r->val - dir * 5, P.kind == PANE_VOL ? 0 : 1, 100);
+    if (P.kind == PANE_VOL) { if (r->muted && r->id < 3) vol_unmute[r->id] = true; r->muted = false; sound_set(r->id, r->val); }
+    else set_brightness(r->val);
     surf_dirty(f);
     return;
   }
-  int max = MAX(0, content_h() - P.h);
+  int max = MAX(0, content_h() - body_view());
   int s = CLAMP(P.scroll + dir * 44, 0, max);
   if (s != P.scroll) { P.scroll = s; surf_dirty(f); }
 }
@@ -1047,13 +1309,32 @@ static void build_rows(void) {
   case PANE_BT: bt_rows(); break;
   case PANE_NET: wifi_rows(); break;
   }
+  lay();
+}
+/* Windows 10: todos pegados a la derecha, encima de la barra; el Centro de actividades, de alto completo */
+static int want_h(void) {
+  if (P.kind == PANE_NOTIF) {
+    Output *o = P.bar ? P.bar->out : NULL;
+    int full = o && o->wall.h > BAR_H ? o->wall.h - BAR_H : MAXH;
+    return full;
+  }
+  int h = content_h();
+  if (P.kind == PANE_NET || P.kind == PANE_BT) h = MAX(h, 300);
+  return MIN(h, MAXH);
+}
+static void place_popup(bool create) {
+  int ax = P.bar->w - PW;
+  if (create) surf_popup(&P.surf, P.bar, ax, 0, PW, BAR_H, PW, P.h, !S.bar_top);
+  else surf_popup_resize(&P.surf, ax, 0, PW, BAR_H, PW, P.h, !S.bar_top);
 }
 static void rebuild(void) {
   if (!P.open) return;
   int hover = P.hover;
   build_rows();
+  int h = want_h();
+  if (h != P.h && P.surf.xp && P.kind != PANE_NOTIF) { P.h = h; place_popup(false); } /* la lista crecio o se encogio */
   P.hover = hover < P.n ? hover : -1;
-  P.scroll = CLAMP(P.scroll, 0, MAX(0, content_h() - P.h));
+  P.scroll = CLAMP(P.scroll, 0, MAX(0, content_h() - body_view()));
   surf_dirty(&P.surf);
 }
 
@@ -1072,7 +1353,10 @@ void pane_close(void) {
     }
   }
   surf_destroy(&P.surf);
-  free(wifi_nets); wifi_nets = NULL;
+  free(P.r); P.r = NULL; P.n = 0;
+  free(outs); outs = NULL; nouts = 0;
+  free(wnets); wnets = NULL; nwnets = 0;
+  if (wscan) { sd_event_source_unref(wscan); wscan = NULL; }
   free(wifi_known); wifi_known = NULL;
   bar_set_layer();
   bar_dirty_all(); /* el icono de avisos puede haber cambiado */
@@ -1091,15 +1375,15 @@ void pane_toggle(int kind, Surf *bar, int ax, int aw) {
   P.ax = ax; P.aw = aw;
   P.scroll = 0;
   P.status[0] = 0;
+  P.expand = P.expand_in = false;
+  P.sel[0] = 0;
+  if (!(P.r = calloc(MAXROWS, sizeof *P.r))) return;
   P.open = true; /* los constructores pueden llamar rebuild */
   if (kind == PANE_NET) wifi_query(false);
   if (kind == PANE_NOTIF) notify_seen();
   build_rows();
-  if (!P.n) { P.open = false; return; }
-  /* altura fija al abrir (con margen para listas que crecen); lo que no cabe se desplaza con la rueda */
-  int h = content_h();
-  if (kind == PANE_NET || kind == PANE_BT) h = MAX(h, 300);
-  P.h = MIN(h, MAXH);
+  if (!P.n) { P.open = false; free(P.r); P.r = NULL; return; }
+  P.h = want_h(); /* lo que no cabe se desplaza con la rueda */
   surf_init(&P.surf);
   P.surf.paint = pane_paint;
   P.surf.press = pane_press;
@@ -1109,10 +1393,8 @@ void pane_toggle(int kind, Surf *bar, int ax, int aw) {
   P.surf.scroll = pane_scroll;
   P.surf.closed = pane_done;
   bar_set_layer();
-  surf_popup(&P.surf, bar, ax, 0, aw, BAR_H, PW, P.h, !S.bar_top);
+  place_popup(true);
+  bar_dirty_all(); /* el boton de este panel queda marcado mientras esta abierto */
   kb_acquire(); /* Esc cierra */
-  if (kind == PANE_NET) { /* lista fresca en segundo plano */
-    const char *a[] = {"nmcli", "device", "wifi", "list", "--rescan", "auto", NULL};
-    capture(a, wifi_refresh_done, NULL);
-  }
+  if (kind == PANE_NET) wifi_scan(); /* lista fresca en segundo plano */
 }

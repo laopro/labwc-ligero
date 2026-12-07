@@ -378,7 +378,7 @@ static void task_menu(Surf *bar, Win *w, int x, int width) {
 }
 static void show_desktop(void);
 /* Settings: si ya esta abierto se trae al frente; si no, se abre en la pagina pedida */
-static void open_settings(const char *page) {
+void open_settings(const char *page) {
   Win *w;
   wl_list_for_each(w, &wins, link) if (w->app_id && !strcmp(w->app_id, "labwc-settings")) { activate(w); return; }
   char *bin = path_join(G.cfg, "bin/labwc-settings");
@@ -836,9 +836,16 @@ static void hit_add(BarData *b, int x, int w, int kind, int idx) {
   if (b->n < 96) b->hit[b->n++] = (Hit){x, w, kind, idx};
 }
 static bool hot(BarData *b, int kind, int idx) { return b->hk == kind && b->hi == idx; }
+/* como Windows 10: el boton queda marcado mientras su panel esta abierto */
+static bool shown(int kind) {
+  int p = pane_kind();
+  return p && ((kind == K_NET && p == PANE_NET) || (kind == K_BT && p == PANE_BT) || (kind == K_VOL && p == PANE_VOL) ||
+               (kind == K_BAT && p == PANE_BAT) || (kind == K_NOTIF && p == PANE_NOTIF));
+}
 static int text_mod(Ctx *c, BarData *b, int right, int pad, const char *s, int kind, uint32_t bg) {
   int w = text_width(c, F_NORMAL, s) + 2 * pad, x = right - w;
   if (bg) fill(c, x, 0, w, BAR_H, bg);
+  else if (shown(kind)) fill(c, x, 0, w, BAR_H, C_ACTIVE);
   else if (hot(b, kind, 0) && kind != K_CLOCK && kind != K_LAYOUT) fill(c, x, 0, w, BAR_H, C_HOVER);
   text_draw(c, F_NORMAL, x + pad, 0, BAR_H, 0, C_FG, s);
   hit_add(b, x, w, kind, 0);
@@ -861,7 +868,8 @@ static int clock_mod(Ctx *c, BarData *b, int right) {
 /* globo del Centro de actividades: vacio sin avisos, con rayas si hay avisos vistos, lleno si hay nuevos */
 static int notif_mod(Ctx *c, BarData *b, int right) {
   int w = 40, x = right - w, bx = x + 12, by = (BAR_H - 14) / 2, unread = notify_unread();
-  if (hot(b, K_NOTIF, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
+  if (shown(K_NOTIF)) fill(c, x, 0, w, BAR_H, C_ACTIVE);
+  else if (hot(b, K_NOTIF, 0)) fill(c, x, 0, w, BAR_H, C_HOVER);
   uint32_t col = C_WHITE;
   if (unread) fill(c, bx, by, 16, 11, col);
   else {

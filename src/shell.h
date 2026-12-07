@@ -155,10 +155,14 @@ extern struct G G;
 void surf_init(Surf *f);
 void surf_layer(Surf *f, Output *o, uint32_t layer, uint32_t anchor, int w, int h, int zone, const char *ns);
 void surf_popup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h, bool up);
+bool surf_popup_resize(Surf *f, int ax, int ay, int aw, int ah, int w, int h, bool up);
+void open_settings(const char *page); /* bar.c */
+int pane_kind(void);                  /* panel abierto (0 = ninguno) */
 void surf_subpopup(Surf *f, Surf *parent, int ax, int ay, int aw, int ah, int w, int h);
 void surf_resize(Surf *f, int w, int h);
 void surf_destroy(Surf *f);
 void surf_dirty(Surf *f);
+void surf_cursor(Surf *f, int shape); /* forma del puntero (0 = normal) */
 void bar_dirty_all(void);
 pid_t spawn(const char *const argv[], int in_fd);
 pid_t spawn_sh(const char *cmd);

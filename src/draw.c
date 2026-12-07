@@ -407,18 +407,20 @@ static char *exists(const char *base, const char *dir, const char *name) {
   }
   return NULL;
 }
+static int *dsort_d; /* para ordenar carpetas por cercania al tamano pedido */
+static int cmp_dist(const void *a, const void *b) { return dsort_d[*(const int *)a] - dsort_d[*(const int *)b]; }
 static char *theme_find(Theme *t, const char *name, int px, int depth) {
   if (!t || depth > 6) return NULL;
   char *best = NULL;
-  int bd = 1 << 30;
-  for (int i = 0; i < t->ndirs && bd; i++) {
-    int dd = dir_dist(&t->dirs[i], px);
-    if (dd >= bd) continue;
-    for (int b = 0; b < t->nbases; b++) {
-      char *f = exists(t->bases[b], t->dirs[i].path, name);
-      if (f) { free(best); best = f; bd = dd; break; }
-    }
-  }
+  /* carpetas de la mas cercana al tamano a la mas lejana: la primera que tenga el icono gana
+   * (antes se miraban todas; con temas grandes eran cientos de accesos al disco por icono) */
+  int *ord = malloc(MAX(1, t->ndirs) * sizeof *ord), *dist = malloc(MAX(1, t->ndirs) * sizeof *dist);
+  for (int i = 0; i < t->ndirs; i++) { ord[i] = i; dist[i] = dir_dist(&t->dirs[i], px); }
+  dsort_d = dist;
+  qsort(ord, t->ndirs, sizeof *ord, cmp_dist);
+  for (int k = 0; k < t->ndirs && !best; k++)
+    for (int b = 0; b < t->nbases && !best; b++) best = exists(t->bases[b], t->dirs[ord[k]].path, name);
+  free(ord); free(dist);
   if (best) return best;
   for (int i = 0; i < t->ninherits; i++)
     if ((best = theme_find(theme_load(t->inherits[i]), name, px, depth + 1))) return best;
@@ -472,10 +474,45 @@ static char *icon_path(const char *name, int px, const char *extra) {
 }
 typedef struct ICache { struct ICache *next; char *key; pixman_image_t *img; } ICache;
 static ICache *icache;
+/* donde quedo cada icono (tema|nombre|tamano -> archivo) en ~/.cache: abrir el Inicio otra vez no busca nada.
+ * Se lee al primer icono y se suelta con lo demas; no ocupa memoria con todo cerrado. */
+static char *paths, *paths_file;
+static bool paths_read;
+static char *path_cached(const char *key) {
+  if (!paths_read) {
+    paths_read = true;
+    const char *x = getenv("XDG_CACHE_HOME");
+    char *base = x && *x ? strdup(x) : path_join(G.home, ".cache"), *dir = path_join(base, "labwc-shell");
+    mkdir(base, 0700);
+    mkdir(dir, 0700);
+    paths_file = path_join(dir, "icon-paths");
+    paths = read_file(paths_file, NULL);
+    free(base); free(dir);
+  }
+  size_t kl = strlen(key);
+  for (const char *p = paths; p && *p;) {
+    const char *e = p + strcspn(p, "\n");
+    if ((size_t)(e - p) > kl && p[kl] == '\t' && !strncmp(p, key, kl)) {
+      char *f = strndup(p + kl + 1, e - p - kl - 1);
+      if (!strcmp(f, "-") || !access(f, R_OK)) return f; /* "-": no existe en ningun tema */
+      free(f);
+      return NULL; /* el archivo ya no esta: buscar de nuevo */
+    }
+    p = *e ? e + 1 : e;
+  }
+  return NULL;
+}
+static void path_remember(const char *key, const char *f) {
+  FILE *o = paths_file ? fopen(paths_file, "ae") : NULL;
+  if (o) { fprintf(o, "%s\t%s\n", key, f ? f : "-"); fclose(o); }
+}
 void icons_reset(void) { /* otro tema de iconos: olvidar lo cargado */
   while (icache) { ICache *c = icache; icache = c->next; if (c->img) pixman_image_unref(c->img); free(c->key); free(c); }
   free(name);
   name = NULL;
+  free(paths); paths = NULL;
+  free(paths_file); paths_file = NULL;
+  paths_read = false;
 }
 pixman_image_t *icon_get(const char *name, int px, const char *extra) {
   if (!name || !*name) return NULL;
@@ -485,8 +522,17 @@ pixman_image_t *icon_get(const char *name, int px, const char *extra) {
   pixman_image_t *img = NULL;
   if (*name == '/') img = icon_load_file(name, px);
   else {
-    char *f = icon_path(name, px, extra);
+    char *f = NULL, pk[700];
+    if (!extra || !*extra) {
+      snprintf(pk, sizeof pk, "%s|%s|%d", user_theme(), name, px);
+      if ((f = path_cached(pk)) && !strcmp(f, "-")) { free(f); f = NULL; goto done; }
+    }
+    if (!f) {
+      f = icon_path(name, px, extra);
+      if (!extra || !*extra) path_remember(pk, f);
+    }
     if (f) img = icon_load_file(f, px);
+  done:
     if (img && strstr(name, "-symbolic")) { /* los simbolicos se pintan del color del texto */
       uint32_t *d = pixman_image_get_data(img);
       for (int i = 0; i < px * px; i++) {
