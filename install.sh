@@ -44,7 +44,7 @@ CORE="labwc foot swaylock grim slurp wl-clipboard wlr-randr"
 if [ $PKGS = 1 ]; then
   if command -v pacman >/dev/null; then
     PM=pacman
-    LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
+    LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver zip 7zip
       networkmanager bluez bluez-utils pipewire wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme noto-fonts xdg-user-dirs swappy bluetui
       base-devel pkgconf gtk3 libpulse json-glib wayland fcft pixman systemd-libs libxkbcommon
@@ -68,7 +68,7 @@ if [ $PKGS = 1 ]; then
     }
   elif command -v dnf >/dev/null; then
     PM=dnf
-    LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver
+    LIST="$CORE cliphist wtype brightnessctl playerctl libnotify btop pcmanfm l3afpad swayimg mpv zathura zathura-pdf-mupdf xarchiver zip 7zip
       NetworkManager-tui bluez pipewire-pulseaudio wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
       udisks2 gvfs polkit upower power-profiles-daemon papirus-icon-theme google-noto-sans-fonts xdg-user-dirs swappy
       gcc make pkgconf-pkg-config gtk3-devel pulseaudio-utils json-glib-devel wayland-devel fcft-devel pixman-devel systemd-devel libxkbcommon-devel zlib-devel
@@ -79,7 +79,7 @@ if [ $PKGS = 1 ]; then
   elif command -v apt-get >/dev/null; then
     PM=apt
     LIST="labwc foot swaylock grim slurp wl-clipboard wlr-randr cliphist wtype brightnessctl playerctl libnotify-bin btop
-      pcmanfm l3afpad swayimg mpv zathura xarchiver network-manager bluez pipewire-pulse wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr
+      pcmanfm l3afpad swayimg mpv zathura xarchiver zip 7zip network-manager bluez pipewire-pulse wireplumber pavucontrol xdg-desktop-portal xdg-desktop-portal-wlr
       xdg-desktop-portal-gtk udisks2 gvfs polkitd upower power-profiles-daemon papirus-icon-theme fonts-noto-core xdg-user-dirs swappy
       build-essential pkg-config libgtk-3-dev pulseaudio-utils libjson-glib-dev libwayland-dev libfcft-dev libpixman-1-dev libsystemd-dev libxkbcommon-dev zlib1g-dev libgtk-3-bin
       meson ninja-build libutf8proc-dev wayland-protocols libfontconfig-dev curl"
